@@ -35,6 +35,13 @@ with tempfile.TemporaryDirectory() as d:
     p.write_bytes(b"AAAA")
     out = run(p).stdout
     assert "ASCII printable bytes: 100.0%" in out and "Entropy: 0.000 bits/byte" in out
+    sqlite = b"SQLite format 3\0"
+    p.write_bytes(sqlite)
+    assert "Possible type: SQLite database" in run(p).stdout
+    p.write_bytes(b"X" * 8190 + sqlite)
+    assert "Embedded signature at offset 8190 (0x1FFE): SQLite database" in run(p).stdout
+    p.write_bytes(sqlite[:-1])
+    assert "SQLite database" not in run(p).stdout
     sig7z = b"\x37\x7a\xbc\xaf\x27\x1c"
     p.write_bytes(sig7z)
     assert "Possible type: 7z archive" in run(p).stdout
@@ -76,6 +83,6 @@ with tempfile.TemporaryDirectory() as d:
     assert run().returncode == 2
     assert run("--help").returncode == 0
     version = run("--version")
-    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.14"
+    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.15"
     assert run(pathlib.Path(d) / "missing").returncode == 1
 print("CLI checks passed")
