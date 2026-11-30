@@ -35,6 +35,14 @@ with tempfile.TemporaryDirectory() as d:
     p.write_bytes(b"AAAA")
     out = run(p).stdout
     assert "ASCII printable bytes: 100.0%" in out and "Entropy: 0.000 bits/byte" in out
+    ogg = b"OggS\0"
+    p.write_bytes(ogg)
+    assert "Possible type: Ogg container" in run(p).stdout
+    p.write_bytes(b"X" * 8190 + ogg)
+    assert "Embedded signature at offset 8190 (0x1FFE): Ogg container" in run(p).stdout
+    for data in (ogg[:-1], b"OggS\x01"):
+        p.write_bytes(data)
+        assert "Ogg container" not in run(p).stdout
     sqlite = b"SQLite format 3\0"
     p.write_bytes(sqlite)
     assert "Possible type: SQLite database" in run(p).stdout
@@ -83,6 +91,6 @@ with tempfile.TemporaryDirectory() as d:
     assert run().returncode == 2
     assert run("--help").returncode == 0
     version = run("--version")
-    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.15"
+    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.16"
     assert run(pathlib.Path(d) / "missing").returncode == 1
 print("CLI checks passed")

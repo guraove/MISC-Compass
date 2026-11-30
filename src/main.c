@@ -9,7 +9,9 @@ static const unsigned char png[]={0x89,'P','N','G',13,10,26,10}, jpg[]={0xff,0xd
 static const unsigned char sevenzip[]={0x37,0x7a,0xbc,0xaf,0x27,0x1c};
 static const unsigned char xz[]={0xfd,0x37,0x7a,0x58,0x5a,0x00};
 static const unsigned char sqlite[]={'S','Q','L','i','t','e',' ','f','o','r','m','a','t',' ','3',0};
+static const unsigned char ogg[]={'O','g','g','S',0};
 static const Signature sigs[]={
+ {ogg,sizeof ogg,"Ogg container","Inspect audio or video streams and metadata with a trusted tool."},
  {sqlite,sizeof sqlite,"SQLite database","Inspect a copy with a trusted SQLite tool."},
  {xz,sizeof xz,"XZ stream","Inspect or decompress a copy with a trusted tool."},
  {sevenzip,sizeof sevenzip,"7z archive","List archive entries before extracting."},
@@ -33,14 +35,14 @@ static int signature_matches(const Signature *sig, const unsigned char *data, si
  return available>=needed && !memcmp(data,sig->bytes,sig->length) &&
         (sig->bytes!=gz || !(data[sig->length] & 0xe0));
 }
-static void usage(const char *exe) { printf("MISC-Compass 0.2.15\nUsage: %s [--] <file>\n       %s --help\n       %s --version\n",exe,exe,exe); }
+static void usage(const char *exe) { printf("MISC-Compass 0.2.16\nUsage: %s [--] <file>\n       %s --help\n       %s --version\n",exe,exe,exe); }
 int main(int argc,char **argv) {
  FILE *f; unsigned char buf[8192], head[16]; size_t n,i,hn=0; unsigned long long count=0, freq[256]={0}, printable=0, run=0, string_offset=0; double entropy=0; const Signature *match=NULL; char sample[81]; size_t sl=0; int shown=0, more_strings=0; unsigned char window[16]={0}; size_t wn=0; int embedded=0, more_embedded=0; const Signature *found[10]; unsigned long long offsets[10];
- if(argc==2 && !strcmp(argv[1],"--version")) { puts("MISC-Compass 0.2.15"); return 0; }
+ if(argc==2 && !strcmp(argv[1],"--version")) { puts("MISC-Compass 0.2.16"); return 0; }
  if(argc==2 && (!strcmp(argv[1],"--help") || !strcmp(argv[1],"-h"))) {usage(argv[0]); return 0;}
  if(argc!=2 && !(argc==3 && !strcmp(argv[1],"--"))) {usage(argv[0]); return 2;}
  f=fopen(argv[argc-1],"rb"); if(!f) {perror("Cannot open file"); return 1;}
- puts("MISC-Compass 0.2.15 | offline, read-only analysis");
+ puts("MISC-Compass 0.2.16 | offline, read-only analysis");
  puts("Printable ASCII strings (first 10, minimum 4 characters; truncated at 80):");
  while((n=fread(buf,1,sizeof buf,f))>0) for(i=0;i<n;i++) {
   unsigned char c=buf[i];
