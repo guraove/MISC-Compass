@@ -35,6 +35,13 @@ with tempfile.TemporaryDirectory() as d:
     p.write_bytes(b"AAAA")
     out = run(p).stdout
     assert "ASCII printable bytes: 100.0%" in out and "Entropy: 0.000 bits/byte" in out
+    flac = b"fLaC"
+    p.write_bytes(flac)
+    assert "Possible type: FLAC audio" in run(p).stdout
+    p.write_bytes(b"X" * 8190 + flac)
+    assert "Embedded signature at offset 8190 (0x1FFE): FLAC audio" in run(p).stdout
+    p.write_bytes(flac[:-1])
+    assert "FLAC audio" not in run(p).stdout
     ogg = b"OggS\0"
     p.write_bytes(ogg)
     assert "Possible type: Ogg container" in run(p).stdout
@@ -91,6 +98,6 @@ with tempfile.TemporaryDirectory() as d:
     assert run().returncode == 2
     assert run("--help").returncode == 0
     version = run("--version")
-    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.16"
+    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.17"
     assert run(pathlib.Path(d) / "missing").returncode == 1
 print("CLI checks passed")
