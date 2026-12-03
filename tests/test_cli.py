@@ -95,9 +95,13 @@ with tempfile.TemporaryDirectory() as d:
     assert escaped.returncode == 0 and "Size: 5 bytes" in escaped.stdout
     assert run("--", p).returncode == 0
     assert run("--", p, p).returncode == 2
+    p.write_bytes(b"sample")
+    with p.open("rb") as readonly_output:
+        failed = subprocess.run([exe, str(p)], stdout=readonly_output, stderr=subprocess.PIPE)
+    assert failed.returncode != 0 and b"Error writing output" in failed.stderr, failed.stderr
     assert run().returncode == 2
     assert run("--help").returncode == 0
     version = run("--version")
-    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.17"
+    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.18"
     assert run(pathlib.Path(d) / "missing").returncode == 1
 print("CLI checks passed")
