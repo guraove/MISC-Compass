@@ -99,9 +99,13 @@ with tempfile.TemporaryDirectory() as d:
     with p.open("rb") as readonly_output:
         failed = subprocess.run([exe, str(p)], stdout=readonly_output, stderr=subprocess.PIPE)
     assert failed.returncode != 0 and b"Error writing output" in failed.stderr, failed.stderr
+    for option in ("--help", "-h", "--version"):
+        with p.open("rb") as readonly_output:
+            failed = subprocess.run([exe, option], stdout=readonly_output, stderr=subprocess.PIPE)
+        assert failed.returncode != 0 and b"Error writing output" in failed.stderr, failed.stderr
     assert run().returncode == 2
     assert run("--help").returncode == 0
     version = run("--version")
-    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.18"
+    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.19"
     assert run(pathlib.Path(d) / "missing").returncode == 1
 print("CLI checks passed")
