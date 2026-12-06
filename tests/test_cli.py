@@ -35,6 +35,11 @@ with tempfile.TemporaryDirectory() as d:
     p.write_bytes(b"AAAA")
     out = run(p).stdout
     assert "ASCII printable bytes: 100.0%" in out and "Entropy: 0.000 bits/byte" in out
+    for data, expected in [(b"BZh1", True), (b"BZh9", True), (b"BZh0", False), (b"BZh", False), (b"BZha", False)]:
+        p.write_bytes(data)
+        assert ("Possible type: bzip2 stream" in run(p).stdout) == expected
+        p.write_bytes(b"X" * 8190 + data)
+        assert ("Embedded signature at offset 8190 (0x1FFE): bzip2 stream" in run(p).stdout) == expected
     zstd = b"\x28\xb5\x2f\xfd"
     p.write_bytes(zstd)
     assert "Possible type: Zstandard stream" in run(p).stdout
@@ -113,6 +118,6 @@ with tempfile.TemporaryDirectory() as d:
     assert run().returncode == 2
     assert run("--help").returncode == 0
     version = run("--version")
-    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.20"
+    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.21"
     assert run(pathlib.Path(d) / "missing").returncode == 1
 print("CLI checks passed")
