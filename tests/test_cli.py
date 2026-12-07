@@ -102,6 +102,11 @@ with tempfile.TemporaryDirectory() as d:
         assert ("Possible type: gzip stream" in run(p).stdout) == expected
         p.write_bytes(b"X" * 8190 + data)
         assert ("Embedded signature at offset 8190 (0x1FFE): gzip stream" in run(p).stdout) == expected
+    (pathlib.Path(d) / "--").write_bytes(b"abc")
+    missing = subprocess.run([exe, "--"], cwd=d, capture_output=True, text=True)
+    assert missing.returncode == 2 and "Usage:" in missing.stdout
+    escaped_dash = subprocess.run([exe, "--", "--"], cwd=d, capture_output=True, text=True)
+    assert escaped_dash.returncode == 0 and "Size: 3 bytes" in escaped_dash.stdout
     (pathlib.Path(d) / "--version").write_bytes(b"hello")
     escaped = subprocess.run([exe, "--", "--version"], cwd=d, capture_output=True, text=True)
     assert escaped.returncode == 0 and "Size: 5 bytes" in escaped.stdout
@@ -118,6 +123,6 @@ with tempfile.TemporaryDirectory() as d:
     assert run().returncode == 2
     assert run("--help").returncode == 0
     version = run("--version")
-    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.21"
+    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.22"
     assert run(pathlib.Path(d) / "missing").returncode == 1
 print("CLI checks passed")
