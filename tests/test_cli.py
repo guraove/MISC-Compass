@@ -18,6 +18,15 @@ with tempfile.TemporaryDirectory() as d:
     p.write_bytes(b"hello world\0" + b"\x89PNG\r\n\x1a\n" + b"another string")
     out = run(p).stdout
     assert out.index("hello world") < out.index("another string") < out.index("Embedded signatures (first 10):") < out.index("Embedded signature at offset"), out
+    same_end = b"\x1f\x8b\x08\x00\0\0fLaC"
+    p.write_bytes(b"\0" + same_end)
+    out = run(p).stdout
+    assert "offset 1 (0x1): gzip stream" in out and "offset 7 (0x7): FLAC audio" in out, out
+    assert out.index("offset 1 (0x1): gzip stream") < out.index("offset 7 (0x7): FLAC audio"), out
+    p.write_bytes(b"\0" + b"MZ\0" * 9 + same_end)
+    out = run(p).stdout
+    assert "offset 28 (0x1C): gzip stream" in out and "offset 34 (0x22): FLAC audio" not in out, out
+    assert "Additional signatures omitted" in out
     gzip_nested = b"\x1f\x8b\x08\x00MZ\0\0\0\0"
     p.write_bytes(b"\0" + gzip_nested)
     out = run(p).stdout
@@ -131,6 +140,6 @@ with tempfile.TemporaryDirectory() as d:
     assert run().returncode == 2
     assert run("--help").returncode == 0
     version = run("--version")
-    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.23"
+    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.24"
     assert run(pathlib.Path(d) / "missing").returncode == 1
 print("CLI checks passed")
