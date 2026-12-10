@@ -57,6 +57,13 @@ with tempfile.TemporaryDirectory() as d:
         assert ("Possible type: bzip2 stream" in run(p).stdout) == expected
         p.write_bytes(b"X" * 8190 + data)
         assert ("Embedded signature at offset 8190 (0x1FFE): bzip2 stream" in run(p).stdout) == expected
+    for pcap in (b"\xd4\xc3\xb2\xa1", b"\xa1\xb2\xc3\xd4", b"\x4d\x3c\xb2\xa1", b"\xa1\xb2\x3c\x4d"):
+        p.write_bytes(pcap)
+        assert "Possible type: PCAP capture" in run(p).stdout
+        p.write_bytes(b"X" * 8190 + pcap)
+        assert "Embedded signature at offset 8190 (0x1FFE): PCAP capture" in run(p).stdout
+        p.write_bytes(pcap[:-1])
+        assert "PCAP capture" not in run(p).stdout
     zstd = b"\x28\xb5\x2f\xfd"
     p.write_bytes(zstd)
     assert "Possible type: Zstandard stream" in run(p).stdout
@@ -140,6 +147,6 @@ with tempfile.TemporaryDirectory() as d:
     assert run().returncode == 2
     assert run("--help").returncode == 0
     version = run("--version")
-    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.24"
+    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.25"
     assert run(pathlib.Path(d) / "missing").returncode == 1
 print("CLI checks passed")

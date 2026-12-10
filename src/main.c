@@ -13,7 +13,13 @@ static const unsigned char ogg[]={'O','g','g','S',0};
 static const unsigned char flac[]={'f','L','a','C'};
 static const unsigned char zstd[]={0x28,0xb5,0x2f,0xfd};
 static const unsigned char bzip[]={'B','Z','h'};
+static const unsigned char pcap_le[]={0xd4,0xc3,0xb2,0xa1}, pcap_be[]={0xa1,0xb2,0xc3,0xd4};
+static const unsigned char pcap_ns_le[]={0x4d,0x3c,0xb2,0xa1}, pcap_ns_be[]={0xa1,0xb2,0x3c,0x4d};
 static const Signature sigs[]={
+ {pcap_le,sizeof pcap_le,"PCAP capture","Inspect packets with a trusted network analysis tool."},
+ {pcap_be,sizeof pcap_be,"PCAP capture","Inspect packets with a trusted network analysis tool."},
+ {pcap_ns_le,sizeof pcap_ns_le,"PCAP capture","Inspect packets with a trusted network analysis tool."},
+ {pcap_ns_be,sizeof pcap_ns_be,"PCAP capture","Inspect packets with a trusted network analysis tool."},
  {bzip,sizeof bzip,"bzip2 stream","Inspect or decompress a copy with a trusted tool."},
  {zstd,sizeof zstd,"Zstandard stream","Inspect or decompress a copy with a trusted tool."},
  {flac,sizeof flac,"FLAC audio","Inspect audio metadata and spectrogram with a trusted tool."},
@@ -49,14 +55,14 @@ static int output_ok(void) {
  if(fflush(stdout)==EOF || ferror(stdout)) {fputs("Error writing output.\n",stderr); return 0;}
  return 1;
 }
-static void usage(const char *exe) { printf("MISC-Compass 0.2.24\nUsage: %s [--] <file>\n       %s --help\n       %s --version\n",exe,exe,exe); }
+static void usage(const char *exe) { printf("MISC-Compass 0.2.25\nUsage: %s [--] <file>\n       %s --help\n       %s --version\n",exe,exe,exe); }
 int main(int argc,char **argv) {
  FILE *f; unsigned char buf[8192], head[16]; size_t n,i,hn=0; unsigned long long count=0, freq[256]={0}, printable=0, run=0, string_offset=0; double entropy=0; const Signature *match=NULL; char sample[81]; size_t sl=0; int shown=0, more_strings=0; unsigned char window[16]={0}; size_t wn=0; int embedded=0, more_embedded=0; const Signature *found[10]; unsigned long long offsets[10];
- if(argc==2 && !strcmp(argv[1],"--version")) { puts("MISC-Compass 0.2.24"); return output_ok()?0:1; }
+ if(argc==2 && !strcmp(argv[1],"--version")) { puts("MISC-Compass 0.2.25"); return output_ok()?0:1; }
  if(argc==2 && (!strcmp(argv[1],"--help") || !strcmp(argv[1],"-h"))) {usage(argv[0]); return output_ok()?0:1;}
  if((argc==2 && !strcmp(argv[1],"--")) || (argc!=2 && !(argc==3 && !strcmp(argv[1],"--")))) {usage(argv[0]); return 2;}
  f=fopen(argv[argc-1],"rb"); if(!f) {perror("Cannot open file"); return 1;}
- puts("MISC-Compass 0.2.24 | offline, read-only analysis");
+ puts("MISC-Compass 0.2.25 | offline, read-only analysis");
  puts("Printable ASCII strings (first 10, minimum 4 characters; truncated at 80):");
  while((n=fread(buf,1,sizeof buf,f))>0) for(i=0;i<n;i++) {
   unsigned char c=buf[i];
