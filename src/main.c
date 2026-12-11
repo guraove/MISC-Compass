@@ -15,7 +15,10 @@ static const unsigned char zstd[]={0x28,0xb5,0x2f,0xfd};
 static const unsigned char bzip[]={'B','Z','h'};
 static const unsigned char pcap_le[]={0xd4,0xc3,0xb2,0xa1}, pcap_be[]={0xa1,0xb2,0xc3,0xd4};
 static const unsigned char pcap_ns_le[]={0x4d,0x3c,0xb2,0xa1}, pcap_ns_be[]={0xa1,0xb2,0x3c,0x4d};
+static const unsigned char pcapng[]={0x0a,0x0d,0x0d,0x0a};
+static const unsigned char pcapng_be[]={0x1a,0x2b,0x3c,0x4d}, pcapng_le[]={0x4d,0x3c,0x2b,0x1a};
 static const Signature sigs[]={
+ {pcapng,sizeof pcapng,"PCAPNG capture","Inspect packets with a trusted network analysis tool."},
  {pcap_le,sizeof pcap_le,"PCAP capture","Inspect packets with a trusted network analysis tool."},
  {pcap_be,sizeof pcap_be,"PCAP capture","Inspect packets with a trusted network analysis tool."},
  {pcap_ns_le,sizeof pcap_ns_le,"PCAP capture","Inspect packets with a trusted network analysis tool."},
@@ -43,26 +46,27 @@ static const Signature sigs[]={
  {wav,sizeof wav,"RIFF container","Inspect the container subtype at offset 8 (e.g. WAVE or WEBP)."}
 };
 static size_t signature_length(const Signature *sig) {
- return sig->bytes==gz ? 10 : sig->length + (sig->bytes==bzip ? 1 : 0);
+ return sig->bytes==pcapng ? 12 : sig->bytes==gz ? 10 : sig->length + (sig->bytes==bzip ? 1 : 0);
 }
 static int signature_matches(const Signature *sig, const unsigned char *data, size_t available) {
  size_t needed=signature_length(sig);
  return available>=needed && !memcmp(data,sig->bytes,sig->length) &&
         (sig->bytes!=gz || !(data[sig->length] & 0xe0)) &&
+        (sig->bytes!=pcapng || !memcmp(data+8,pcapng_be,4) || !memcmp(data+8,pcapng_le,4)) &&
         (sig->bytes!=bzip || (data[sig->length]>='1' && data[sig->length]<='9'));
 }
 static int output_ok(void) {
  if(fflush(stdout)==EOF || ferror(stdout)) {fputs("Error writing output.\n",stderr); return 0;}
  return 1;
 }
-static void usage(const char *exe) { printf("MISC-Compass 0.2.25\nUsage: %s [--] <file>\n       %s --help\n       %s --version\n",exe,exe,exe); }
+static void usage(const char *exe) { printf("MISC-Compass 0.2.26\nUsage: %s [--] <file>\n       %s --help\n       %s --version\n",exe,exe,exe); }
 int main(int argc,char **argv) {
  FILE *f; unsigned char buf[8192], head[16]; size_t n,i,hn=0; unsigned long long count=0, freq[256]={0}, printable=0, run=0, string_offset=0; double entropy=0; const Signature *match=NULL; char sample[81]; size_t sl=0; int shown=0, more_strings=0; unsigned char window[16]={0}; size_t wn=0; int embedded=0, more_embedded=0; const Signature *found[10]; unsigned long long offsets[10];
- if(argc==2 && !strcmp(argv[1],"--version")) { puts("MISC-Compass 0.2.25"); return output_ok()?0:1; }
+ if(argc==2 && !strcmp(argv[1],"--version")) { puts("MISC-Compass 0.2.26"); return output_ok()?0:1; }
  if(argc==2 && (!strcmp(argv[1],"--help") || !strcmp(argv[1],"-h"))) {usage(argv[0]); return output_ok()?0:1;}
  if((argc==2 && !strcmp(argv[1],"--")) || (argc!=2 && !(argc==3 && !strcmp(argv[1],"--")))) {usage(argv[0]); return 2;}
  f=fopen(argv[argc-1],"rb"); if(!f) {perror("Cannot open file"); return 1;}
- puts("MISC-Compass 0.2.25 | offline, read-only analysis");
+ puts("MISC-Compass 0.2.26 | offline, read-only analysis");
  puts("Printable ASCII strings (first 10, minimum 4 characters; truncated at 80):");
  while((n=fread(buf,1,sizeof buf,f))>0) for(i=0;i<n;i++) {
   unsigned char c=buf[i];
