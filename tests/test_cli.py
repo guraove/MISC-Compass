@@ -1,4 +1,4 @@
-import pathlib, subprocess, sys, tempfile
+import bz2, gzip, hashlib, pathlib, sqlite3, subprocess, sys, tempfile
 exe = sys.argv[1]
 def run(*args):
     return subprocess.run([exe, *map(str, args)], capture_output=True, text=True)
@@ -104,6 +104,21 @@ with tempfile.TemporaryDirectory() as d:
     assert "Embedded signature at offset 8190 (0x1FFE): SQLite database" in run(p).stdout
     p.write_bytes(sqlite[:-1])
     assert "SQLite database" not in run(p).stdout
+    # Exercise complete files produced by independent standard-library encoders.
+    db = pathlib.Path(d) / "evidence.sqlite"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE clue (value TEXT)")
+        conn.execute("INSERT INTO clue VALUES (?)", ("example",))
+    conn.close()
+    for path, expected in [(db, "SQLite database"), (pathlib.Path(d) / "sample.gz", "gzip stream"), (pathlib.Path(d) / "sample.bz2", "bzip2 stream")]:
+        if path.suffix == ".gz":
+            path.write_bytes(gzip.compress(b"CTF example payload"))
+        elif path.suffix == ".bz2":
+            path.write_bytes(bz2.compress(b"CTF example payload"))
+        before = hashlib.sha256(path.read_bytes()).digest()
+        result = run(path)
+        assert result.returncode == 0 and "Possible type: " + expected in result.stdout, result.stdout
+        assert hashlib.sha256(path.read_bytes()).digest() == before
     sig7z = b"\x37\x7a\xbc\xaf\x27\x1c"
     p.write_bytes(sig7z)
     assert "Possible type: 7z archive" in run(p).stdout
@@ -158,6 +173,6 @@ with tempfile.TemporaryDirectory() as d:
     assert run().returncode == 2
     assert run("--help").returncode == 0
     version = run("--version")
-    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.27"
+    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.28"
     assert run(pathlib.Path(d) / "missing").returncode == 1
 print("CLI checks passed")
