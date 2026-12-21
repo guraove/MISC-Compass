@@ -32,7 +32,7 @@ static const Signature sigs[]={
  {sevenzip,sizeof sevenzip,"7z archive","List archive entries before extracting."},
  {png,sizeof png,"PNG image","Inspect metadata and image dimensions; check for extra data after IEND."},
  {jpg,sizeof jpg,"JPEG image","Inspect EXIF metadata and check for data after the end marker."},
- {zip,sizeof zip,"ZIP archive","List archive entries before extracting; Office documents may also use ZIP."},
+ {zip,sizeof zip,"ZIP archive","List entries before extracting. Multiple ZIP records can belong to one archive. Office documents may also use ZIP."},
  {zip_empty,sizeof zip_empty,"ZIP archive (empty signature)","List archive entries before extracting."},
  {zip_span,sizeof zip_span,"ZIP archive (spanned signature)","Inspect the archive structure before extracting."},
  {pdf,sizeof pdf,"PDF document","Inspect document metadata and embedded objects."},
@@ -64,18 +64,25 @@ static int signature_matches(const Signature *sig, const unsigned char *data, si
         (sig->bytes!=pcapng || pcapng_header_valid(data)) &&
         (sig->bytes!=bzip || (data[sig->length]>='1' && data[sig->length]<='9'));
 }
+/* At nonzero offsets, a ZIP record need not start a separate archive. */
+static const char *embedded_name(const Signature *sig) {
+ if(sig->bytes==zip) return "ZIP local file header";
+ if(sig->bytes==zip_empty) return "ZIP end of central directory";
+ if(sig->bytes==zip_span) return "ZIP data descriptor or spanning marker";
+ return sig->name;
+}
 static int output_ok(void) {
  if(fflush(stdout)==EOF || ferror(stdout)) {fputs("Error writing output.\n",stderr); return 0;}
  return 1;
 }
-static void usage(const char *exe) { printf("MISC-Compass 0.2.28\nUsage: %s [--] <file>\n       %s --help\n       %s --version\n",exe,exe,exe); }
+static void usage(const char *exe) { printf("MISC-Compass 0.2.29\nUsage: %s [--] <file>\n       %s --help\n       %s --version\n",exe,exe,exe); }
 int main(int argc,char **argv) {
  FILE *f; unsigned char buf[8192], head[16]; size_t n,i,hn=0; unsigned long long count=0, freq[256]={0}, printable=0, run=0, string_offset=0; double entropy=0; const Signature *match=NULL; char sample[81]; size_t sl=0; int shown=0, more_strings=0; unsigned char window[16]={0}; size_t wn=0; int embedded=0, more_embedded=0; const Signature *found[10]; unsigned long long offsets[10];
- if(argc==2 && !strcmp(argv[1],"--version")) { puts("MISC-Compass 0.2.28"); return output_ok()?0:1; }
+ if(argc==2 && !strcmp(argv[1],"--version")) { puts("MISC-Compass 0.2.29"); return output_ok()?0:1; }
  if(argc==2 && (!strcmp(argv[1],"--help") || !strcmp(argv[1],"-h"))) {usage(argv[0]); return output_ok()?0:1;}
  if((argc==2 && !strcmp(argv[1],"--")) || (argc!=2 && !(argc==3 && !strcmp(argv[1],"--")))) {usage(argv[0]); return 2;}
  f=fopen(argv[argc-1],"rb"); if(!f) {perror("Cannot open file"); return 1;}
- puts("MISC-Compass 0.2.28 | offline, read-only analysis");
+ puts("MISC-Compass 0.2.29 | offline, read-only analysis");
  puts("Printable ASCII strings (first 10, minimum 4 characters; truncated at 80):");
  while((n=fread(buf,1,sizeof buf,f))>0) for(i=0;i<n;i++) {
   unsigned char c=buf[i];
@@ -98,7 +105,8 @@ int main(int argc,char **argv) {
     }
    }
   }
-  if(hn<sizeof head) head[hn++]=c; freq[c]++; count++;
+  if(hn<sizeof head) head[hn++]=c;
+  freq[c]++; count++;
   if(c>=32 && c<=126) {printable++; if(run==0) string_offset=count-1; run++; if(sl<80) sample[sl++]=(char)c;}
   else {if(run>=4) { if(shown<10) {sample[sl]='\0'; printf("  [offset %llu (0x%llX)] %s%s\n",string_offset,string_offset,sample,run>80?"...":""); shown++;} else more_strings=1; } run=0; sl=0;}
  }
@@ -108,7 +116,7 @@ int main(int argc,char **argv) {
  if(more_strings) puts("  Additional strings omitted after the first 10.");
  puts("\nEmbedded signatures (first 10):");
  if(!embedded) puts("  (none)");
- for(i=0;i<(size_t)embedded;i++) printf("  Embedded signature at offset %llu (0x%llX): %s\n",offsets[i],offsets[i],found[i]->name);
+ for(i=0;i<(size_t)embedded;i++) printf("  Embedded signature at offset %llu (0x%llX): %s\n",offsets[i],offsets[i],embedded_name(found[i]));
  if(more_embedded) puts("  Additional signatures omitted after the first 10.");
  fclose(f);
  for(i=0;i<sizeof sigs/sizeof sigs[0];i++) if(signature_matches(&sigs[i],head,hn)) {match=&sigs[i]; break;}

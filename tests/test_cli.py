@@ -1,4 +1,4 @@
-import bz2, gzip, hashlib, pathlib, sqlite3, subprocess, sys, tempfile
+import bz2, gzip, hashlib, io, pathlib, sqlite3, subprocess, sys, tempfile, zipfile
 exe = sys.argv[1]
 def run(*args):
     return subprocess.run([exe, *map(str, args)], capture_output=True, text=True)
@@ -40,6 +40,35 @@ with tempfile.TemporaryDirectory() as d:
         out = run(p).stdout
         assert out.count("Embedded signature at offset") == min(count, 10), out
         assert ("Additional signatures omitted" in out) == (count > 10), out
+    # A non-seekable writer makes zipfile emit data descriptors after entries.
+    class StreamingBuffer(io.BytesIO):
+        def seek(self, *args):
+            raise io.UnsupportedOperation("non-seekable stream")
+
+    for buf in (io.BytesIO(), StreamingBuffer()):
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr("one.txt", b"one")
+            archive.writestr("two.txt", b"two")
+            archive.comment = b"example"
+        data = buf.getvalue()
+        p.write_bytes(data)
+        result = run(p)
+        out = result.stdout
+        assert result.returncode == 0 and "Possible type: ZIP archive" in out.splitlines(), out
+        assert "): ZIP archive" not in out, out
+        records = [(data.index(b"PK\x03\x04", 4), "ZIP local file header"),
+                   (data.rindex(b"PK\x05\x06"), "ZIP end of central directory")]
+        if isinstance(buf, StreamingBuffer):
+            records.append((data.index(b"PK\x07\x08"), "ZIP data descriptor or spanning marker"))
+        for offset, label in records:
+            assert f"Embedded signature at offset {offset} (0x{offset:X}): {label}" in out, out
+        assert p.read_bytes() == data
+    with zipfile.ZipFile(p, "w"):
+        pass
+    empty_zip = p.read_bytes()
+    assert "Possible type: ZIP archive (empty signature)" in run(p).stdout
+    p.write_bytes(b"\0" * 8190 + empty_zip)
+    assert "Embedded signature at offset 8190 (0x1FFE): ZIP end of central directory" in run(p).stdout
     for count in (9, 10, 11):
         for ending in (b"", b"\0"):
             p.write_bytes(b"\0".join([b"abcd"] * count) + ending)
@@ -173,6 +202,6 @@ with tempfile.TemporaryDirectory() as d:
     assert run().returncode == 2
     assert run("--help").returncode == 0
     version = run("--version")
-    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.28"
+    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.29"
     assert run(pathlib.Path(d) / "missing").returncode == 1
 print("CLI checks passed")
