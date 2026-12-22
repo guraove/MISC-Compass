@@ -73,7 +73,26 @@ with tempfile.TemporaryDirectory() as d:
         for ending in (b"", b"\0"):
             p.write_bytes(b"\0".join([b"abcd"] * count) + ending)
             out = run(p).stdout
+            assert out.count("[offset ") == min(count, 10), out
             assert ("Additional strings omitted" in out) == (count > 10), out
+    # Start just before a read boundary and finish at a delimiter or EOF.
+    for length in (79, 80, 81, 17000):
+        for ending in (b"", b"\0"):
+            payload = b"A" * min(length, 80) + b"Z" * max(0, length - 80)
+            data = b"\0" * 8190 + payload + ending
+            p.write_bytes(data)
+            result = run(p)
+            assert result.returncode == 0, result.stderr
+            expected = "  [offset 8190 (0x1FFE)] " + payload[:80].decode("ascii")
+            if length > 80:
+                expected += f"... [{length} bytes total, {length - 80} omitted]"
+            lines = [line for line in result.stdout.splitlines() if "[offset " in line]
+            assert lines == [expected], lines
+            assert p.read_bytes() == data
+    p.write_bytes(b"abc\0" + b"B" * 81 + b"\0done")
+    out = run(p).stdout
+    assert out.count("[offset ") == 2, out
+    assert "  [offset 86 (0x56)] done" in out.splitlines(), out
     p.write_bytes(b"")
     out = run(p).stdout
     assert "ASCII printable bytes: unavailable (empty file)" in out
@@ -202,6 +221,6 @@ with tempfile.TemporaryDirectory() as d:
     assert run().returncode == 2
     assert run("--help").returncode == 0
     version = run("--version")
-    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.29"
+    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.30"
     assert run(pathlib.Path(d) / "missing").returncode == 1
 print("CLI checks passed")

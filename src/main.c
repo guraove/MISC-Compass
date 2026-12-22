@@ -71,19 +71,44 @@ static const char *embedded_name(const Signature *sig) {
  if(sig->bytes==zip_span) return "ZIP data descriptor or spanning marker";
  return sig->name;
 }
+enum { STRING_MIN = 4, STRING_LIMIT = 10, STRING_PREVIEW = 80 };
+typedef struct {
+ unsigned long long offset, length, matches;
+ char preview[STRING_PREVIEW + 1];
+} StringScan;
+
+/* A delimiter and EOF both finish the current run of printable bytes. */
+static void finish_string(StringScan *scan) {
+ unsigned long long length = scan->length;
+ scan->length = 0;
+ if(length < STRING_MIN) return;
+ scan->matches++;
+ if(scan->matches > STRING_LIMIT) return;
+
+ scan->preview[length < STRING_PREVIEW ? length : STRING_PREVIEW] = '\0';
+ printf("  [offset %llu (0x%llX)] %s", scan->offset, scan->offset, scan->preview);
+ if(length > STRING_PREVIEW)
+  printf("... [%llu bytes total, %llu omitted]", length, length - STRING_PREVIEW);
+ putchar('\n');
+}
 static int output_ok(void) {
  if(fflush(stdout)==EOF || ferror(stdout)) {fputs("Error writing output.\n",stderr); return 0;}
  return 1;
 }
-static void usage(const char *exe) { printf("MISC-Compass 0.2.29\nUsage: %s [--] <file>\n       %s --help\n       %s --version\n",exe,exe,exe); }
+static void usage(const char *exe) { printf("MISC-Compass 0.2.30\nUsage: %s [--] <file>\n       %s --help\n       %s --version\n",exe,exe,exe); }
 int main(int argc,char **argv) {
- FILE *f; unsigned char buf[8192], head[16]; size_t n,i,hn=0; unsigned long long count=0, freq[256]={0}, printable=0, run=0, string_offset=0; double entropy=0; const Signature *match=NULL; char sample[81]; size_t sl=0; int shown=0, more_strings=0; unsigned char window[16]={0}; size_t wn=0; int embedded=0, more_embedded=0; const Signature *found[10]; unsigned long long offsets[10];
- if(argc==2 && !strcmp(argv[1],"--version")) { puts("MISC-Compass 0.2.29"); return output_ok()?0:1; }
+ FILE *f; unsigned char buf[8192], head[16]; size_t n,i,hn=0;
+ unsigned long long count=0, freq[256]={0}, printable=0;
+ double entropy=0; const Signature *match=NULL;
+ StringScan strings={0};
+ unsigned char window[16]={0}; size_t wn=0; int embedded=0, more_embedded=0; const Signature *found[10]; unsigned long long offsets[10];
+ if(argc==2 && !strcmp(argv[1],"--version")) { puts("MISC-Compass 0.2.30"); return output_ok()?0:1; }
  if(argc==2 && (!strcmp(argv[1],"--help") || !strcmp(argv[1],"-h"))) {usage(argv[0]); return output_ok()?0:1;}
  if((argc==2 && !strcmp(argv[1],"--")) || (argc!=2 && !(argc==3 && !strcmp(argv[1],"--")))) {usage(argv[0]); return 2;}
  f=fopen(argv[argc-1],"rb"); if(!f) {perror("Cannot open file"); return 1;}
- puts("MISC-Compass 0.2.29 | offline, read-only analysis");
- puts("Printable ASCII strings (first 10, minimum 4 characters; truncated at 80):");
+ puts("MISC-Compass 0.2.30 | offline, read-only analysis");
+ printf("Printable ASCII strings (first %d, minimum %d characters; truncated at %d):\n",
+        STRING_LIMIT, STRING_MIN, STRING_PREVIEW);
  while((n=fread(buf,1,sizeof buf,f))>0) for(i=0;i<n;i++) {
   unsigned char c=buf[i];
   /* Keep a rolling window so signatures crossing read boundaries are found. */
@@ -107,13 +132,19 @@ int main(int argc,char **argv) {
   }
   if(hn<sizeof head) head[hn++]=c;
   freq[c]++; count++;
-  if(c>=32 && c<=126) {printable++; if(run==0) string_offset=count-1; run++; if(sl<80) sample[sl++]=(char)c;}
-  else {if(run>=4) { if(shown<10) {sample[sl]='\0'; printf("  [offset %llu (0x%llX)] %s%s\n",string_offset,string_offset,sample,run>80?"...":""); shown++;} else more_strings=1; } run=0; sl=0;}
+  if(c>=32 && c<=126) {
+   printable++;
+   if(!strings.length) strings.offset=count-1;
+   if(strings.length < STRING_PREVIEW) strings.preview[strings.length]=(char)c;
+   strings.length++;
+  } else if(strings.length) {
+   finish_string(&strings);
+  }
  }
  if(ferror(f)) {fputs("Error reading file.\n",stderr); fclose(f); return 1;}
- if(run>=4) { if(shown<10) {sample[sl]='\0'; printf("  [offset %llu (0x%llX)] %s%s\n",string_offset,string_offset,sample,run>80?"...":""); shown++;} else more_strings=1; }
- if(!shown) puts("  (none)");
- if(more_strings) puts("  Additional strings omitted after the first 10.");
+ finish_string(&strings);
+ if(!strings.matches) puts("  (none)");
+ if(strings.matches > STRING_LIMIT) printf("  Additional strings omitted after the first %d.\n", STRING_LIMIT);
  puts("\nEmbedded signatures (first 10):");
  if(!embedded) puts("  (none)");
  for(i=0;i<(size_t)embedded;i++) printf("  Embedded signature at offset %llu (0x%llX): %s\n",offsets[i],offsets[i],embedded_name(found[i]));
