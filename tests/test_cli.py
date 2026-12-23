@@ -1,7 +1,15 @@
-import bz2, gzip, hashlib, io, pathlib, sqlite3, subprocess, sys, tempfile, zipfile
+import bz2, gzip, hashlib, io, pathlib, sqlite3, struct, subprocess, sys, tempfile, zipfile, zlib
 exe = sys.argv[1]
 def run(*args):
     return subprocess.run([exe, *map(str, args)], capture_output=True, text=True)
+
+def png_chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+def png_header(width, height):
+    fields = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", fields)
+
 with tempfile.TemporaryDirectory() as d:
     p = pathlib.Path(d) / "sample.bin"
     for data, expected in [(b"\x89PNG\r\n\x1a\nhello world", "PNG image"), (b"PK\x05\x06", "ZIP archive"), (b"", "unknown"), (b"hello world", "unknown")]:
@@ -10,6 +18,36 @@ with tempfile.TemporaryDirectory() as d:
         assert result.returncode == 0, result.stderr
         assert expected in result.stdout, result.stdout
         assert f"Size: {len(data)} bytes" in result.stdout
+    # Two grayscale rows, each with one filter byte and 300 pixels.
+    header = png_header(300, 2)
+    image = header + png_chunk(b"IDAT", zlib.compress(b"\0" * (301 * 2))) + png_chunk(b"IEND", b"")
+    p.write_bytes(image)
+    result = run(p)
+    assert result.returncode == 0, result.stderr
+    assert "PNG dimensions (declared in IHDR): 300 x 2 pixels" in result.stdout.splitlines(), result.stdout
+    preview = " ".join(f"{byte:02X}" for byte in image[:16])
+    assert "Header: " + preview in result.stdout.splitlines(), result.stdout
+    assert p.read_bytes() == image
+    p.write_bytes(png_header(1, 0x7fffffff))
+    assert "PNG dimensions (declared in IHDR): 1 x 2147483647 pixels" in run(p).stdout
+    bad_length = header[:8] + struct.pack(">I", 12) + header[12:]
+    bad_type = header[:12] + b"IDAT" + header[16:]
+    for reason, cases in [
+        ("incomplete header", [header[:8], header[:24], header[:-1]]),
+        ("expected a 13-byte IHDR first", [bad_length, bad_type]),
+        ("width or height out of range", [png_header(0, 2), png_header(1, 0),
+                                          png_header(0x80000000, 2), png_header(1, 0xffffffff)]),
+    ]:
+        for data in cases:
+            p.write_bytes(data)
+            result = run(p)
+            assert result.returncode == 0 and "Possible type: PNG image" in result.stdout, result.stdout
+            assert f"PNG dimensions: unavailable ({reason})" in result.stdout, result.stdout
+            assert "PNG dimensions (declared in IHDR)" not in result.stdout, result.stdout
+    p.write_bytes(b"\0" + image)
+    out = run(p).stdout
+    assert "Embedded signature at offset 1 (0x1): PNG image" in out, out
+    assert "PNG dimensions" not in out, out
     p.write_bytes(b"A" * 8190 + b"\x89PNG\r\n\x1a\n")
     out = run(p).stdout
     assert "Embedded signature at offset 8190 (0x1FFE): PNG image" in out, out
@@ -221,6 +259,6 @@ with tempfile.TemporaryDirectory() as d:
     assert run().returncode == 2
     assert run("--help").returncode == 0
     version = run("--version")
-    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.30"
+    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.31"
     assert run(pathlib.Path(d) / "missing").returncode == 1
 print("CLI checks passed")

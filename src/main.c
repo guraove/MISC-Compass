@@ -30,7 +30,7 @@ static const Signature sigs[]={
  {sqlite,sizeof sqlite,"SQLite database","Inspect a copy with a trusted SQLite tool."},
  {xz,sizeof xz,"XZ stream","Inspect or decompress a copy with a trusted tool."},
  {sevenzip,sizeof sevenzip,"7z archive","List archive entries before extracting."},
- {png,sizeof png,"PNG image","Inspect metadata and image dimensions; check for extra data after IEND."},
+ {png,sizeof png,"PNG image","Check the IHDR fields and CRC. Inspect metadata and look for extra data after IEND."},
  {jpg,sizeof jpg,"JPEG image","Inspect EXIF metadata and check for data after the end marker."},
  {zip,sizeof zip,"ZIP archive","List entries before extracting. Multiple ZIP records can belong to one archive. Office documents may also use ZIP."},
  {zip_empty,sizeof zip_empty,"ZIP archive (empty signature)","List archive entries before extracting."},
@@ -45,12 +45,38 @@ static const Signature sigs[]={
  {pe,sizeof pe,"Possible DOS/PE executable","Inspect headers without executing the file; MZ alone does not confirm PE."},
  {wav,sizeof wav,"RIFF container","Inspect the container subtype at offset 8 (e.g. WAVE or WEBP)."}
 };
+static unsigned long read_be32(const unsigned char *data) {
+ return ((unsigned long)data[0]<<24) | ((unsigned long)data[1]<<16) |
+        ((unsigned long)data[2]<<8) | (unsigned long)data[3];
+}
+
+/* Keep the PNG signature and the full first chunk, including its CRC field. */
+enum { HEADER_PREVIEW = 16, PNG_IHDR_LENGTH = 13, PNG_HEADER_BYTES = 8 + 12 + PNG_IHDR_LENGTH };
+static void print_png_dimensions(const unsigned char *head, size_t available) {
+ unsigned long width, height;
+ if(available < PNG_HEADER_BYTES) {
+  puts("PNG dimensions: unavailable (incomplete header)");
+  return;
+ }
+ if(read_be32(head+8) != PNG_IHDR_LENGTH || memcmp(head+12,"IHDR",4)) {
+  puts("PNG dimensions: unavailable (expected a 13-byte IHDR first)");
+  return;
+ }
+ width = read_be32(head+16);
+ height = read_be32(head+20);
+ if(!width || !height || width > 0x7fffffffUL || height > 0x7fffffffUL) {
+  puts("PNG dimensions: unavailable (width or height out of range)");
+  return;
+ }
+ printf("PNG dimensions (declared in IHDR): %lu x %lu pixels\n", width, height);
+}
+
 static int pcapng_header_valid(const unsigned char *data) {
  unsigned long length;
  if(!memcmp(data+8,pcapng_le,4))
   length=(unsigned long)data[4] | ((unsigned long)data[5]<<8) | ((unsigned long)data[6]<<16) | ((unsigned long)data[7]<<24);
  else if(!memcmp(data+8,pcapng_be,4))
-  length=((unsigned long)data[4]<<24) | ((unsigned long)data[5]<<16) | ((unsigned long)data[6]<<8) | (unsigned long)data[7];
+  length=read_be32(data+4);
  else return 0;
  return length>=28 && (length%4)==0;
 }
@@ -95,18 +121,18 @@ static int output_ok(void) {
  if(fflush(stdout)==EOF || ferror(stdout)) {fputs("Error writing output.\n",stderr); return 0;}
  return 1;
 }
-static void usage(const char *exe) { printf("MISC-Compass 0.2.30\nUsage: %s [--] <file>\n       %s --help\n       %s --version\n",exe,exe,exe); }
+static void usage(const char *exe) { printf("MISC-Compass 0.2.31\nUsage: %s [--] <file>\n       %s --help\n       %s --version\n",exe,exe,exe); }
 int main(int argc,char **argv) {
- FILE *f; unsigned char buf[8192], head[16]; size_t n,i,hn=0;
+ FILE *f; unsigned char buf[8192], head[PNG_HEADER_BYTES]; size_t n,i,hn=0;
  unsigned long long count=0, freq[256]={0}, printable=0;
  double entropy=0; const Signature *match=NULL;
  StringScan strings={0};
  unsigned char window[16]={0}; size_t wn=0; int embedded=0, more_embedded=0; const Signature *found[10]; unsigned long long offsets[10];
- if(argc==2 && !strcmp(argv[1],"--version")) { puts("MISC-Compass 0.2.30"); return output_ok()?0:1; }
+ if(argc==2 && !strcmp(argv[1],"--version")) { puts("MISC-Compass 0.2.31"); return output_ok()?0:1; }
  if(argc==2 && (!strcmp(argv[1],"--help") || !strcmp(argv[1],"-h"))) {usage(argv[0]); return output_ok()?0:1;}
  if((argc==2 && !strcmp(argv[1],"--")) || (argc!=2 && !(argc==3 && !strcmp(argv[1],"--")))) {usage(argv[0]); return 2;}
  f=fopen(argv[argc-1],"rb"); if(!f) {perror("Cannot open file"); return 1;}
- puts("MISC-Compass 0.2.30 | offline, read-only analysis");
+ puts("MISC-Compass 0.2.31 | offline, read-only analysis");
  printf("Printable ASCII strings (first %d, minimum %d characters; truncated at %d):\n",
         STRING_LIMIT, STRING_MIN, STRING_PREVIEW);
  while((n=fread(buf,1,sizeof buf,f))>0) for(i=0;i<n;i++) {
@@ -152,7 +178,9 @@ int main(int argc,char **argv) {
  fclose(f);
  for(i=0;i<sizeof sigs/sizeof sigs[0];i++) if(signature_matches(&sigs[i],head,hn)) {match=&sigs[i]; break;}
  for(i=0;i<256;i++) if(freq[i] && count) {double p=(double)freq[i]/(double)count; entropy-=p*log(p)/log(2.0);}
- printf("\nSize: %llu bytes\nHeader:",count); for(i=0;i<hn;i++) printf(" %02X",head[i]); if(!hn) printf(" (empty)");
+ printf("\nSize: %llu bytes\nHeader:",count);
+ for(i=0;i<hn && i<HEADER_PREVIEW;i++) printf(" %02X",head[i]);
+ if(!hn) printf(" (empty)");
  if(match && match->bytes==wav && hn>=12 && !memcmp(head+8,"WAVE",4))
   puts("\nPossible type: RIFF/WAVE audio");
  else if(match && match->bytes==wav && hn>=12 && !memcmp(head+8,"WEBP",4))
@@ -160,6 +188,7 @@ int main(int argc,char **argv) {
  else if(match && match->bytes==wav && hn>=12 && !memcmp(head+8,"AVI ",4))
   puts("\nPossible type: RIFF/AVI video");
  else printf("\nPossible type: %s\n",match?match->name:"unknown");
+ if(match && match->bytes==png) print_png_dimensions(head,hn);
  if(count) printf("ASCII printable bytes: %.1f%%\nEntropy: %.3f bits/byte\n",100.0*(double)printable/(double)count,entropy);
  else puts("ASCII printable bytes: unavailable (empty file)\nEntropy: unavailable (empty file)");
  puts("Embedded signatures are byte-pattern clues only; matches may be coincidental and are capped at 10.");
