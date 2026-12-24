@@ -25,29 +25,49 @@ with tempfile.TemporaryDirectory() as d:
     result = run(p)
     assert result.returncode == 0, result.stderr
     assert "PNG dimensions (declared in IHDR): 300 x 2 pixels" in result.stdout.splitlines(), result.stdout
+    crc = zlib.crc32(header[12:29])
+    assert f"PNG IHDR CRC: match (0x{crc:08X})" in result.stdout.splitlines(), result.stdout
+    assert "Warning: The declared PNG dimensions" not in result.stdout, result.stdout
     preview = " ".join(f"{byte:02X}" for byte in image[:16])
     assert "Header: " + preview in result.stdout.splitlines(), result.stdout
     assert p.read_bytes() == image
+    # Change a field or the checksum itself without altering the rest of the PNG.
+    changed_width = image[:16] + struct.pack(">I", 301) + image[20:]
+    changed_crc = image[:29] + bytes(4) + image[33:]
+    for data, width in [(changed_width, 301), (changed_crc, 300)]:
+        p.write_bytes(data)
+        result = run(p)
+        assert result.returncode == 0, result.stderr
+        stored = int.from_bytes(data[29:33], "big")
+        computed = zlib.crc32(data[12:29])
+        assert stored != computed
+        expected = f"PNG IHDR CRC: mismatch (stored 0x{stored:08X}, computed 0x{computed:08X})"
+        assert expected in result.stdout.splitlines(), result.stdout
+        assert "Warning: The declared PNG dimensions" in result.stdout, result.stdout
+        assert f"PNG dimensions (declared in IHDR): {width} x 2 pixels" in result.stdout, result.stdout
+        assert p.read_bytes() == data
     p.write_bytes(png_header(1, 0x7fffffff))
     assert "PNG dimensions (declared in IHDR): 1 x 2147483647 pixels" in run(p).stdout
     bad_length = header[:8] + struct.pack(">I", 12) + header[12:]
     bad_type = header[:12] + b"IDAT" + header[16:]
-    for reason, cases in [
-        ("incomplete header", [header[:8], header[:24], header[:-1]]),
-        ("expected a 13-byte IHDR first", [bad_length, bad_type]),
-        ("width or height out of range", [png_header(0, 2), png_header(1, 0),
-                                          png_header(0x80000000, 2), png_header(1, 0xffffffff)]),
+    for reason, crc_status, cases in [
+        ("incomplete header", "not checked", [header[:8], header[:24], header[:-1]]),
+        ("expected a 13-byte IHDR first", "not checked", [bad_length, bad_type]),
+        ("width or height out of range", "match", [png_header(0, 2), png_header(1, 0),
+                                                   png_header(0x80000000, 2), png_header(1, 0xffffffff)]),
     ]:
         for data in cases:
             p.write_bytes(data)
             result = run(p)
             assert result.returncode == 0 and "Possible type: PNG image" in result.stdout, result.stdout
             assert f"PNG dimensions: unavailable ({reason})" in result.stdout, result.stdout
+            assert f"PNG IHDR CRC: {crc_status}" in result.stdout, result.stdout
             assert "PNG dimensions (declared in IHDR)" not in result.stdout, result.stdout
     p.write_bytes(b"\0" + image)
     out = run(p).stdout
     assert "Embedded signature at offset 1 (0x1): PNG image" in out, out
     assert "PNG dimensions" not in out, out
+    assert "PNG IHDR CRC:" not in out, out
     p.write_bytes(b"A" * 8190 + b"\x89PNG\r\n\x1a\n")
     out = run(p).stdout
     assert "Embedded signature at offset 8190 (0x1FFE): PNG image" in out, out
@@ -259,6 +279,6 @@ with tempfile.TemporaryDirectory() as d:
     assert run().returncode == 2
     assert run("--help").returncode == 0
     version = run("--version")
-    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.31"
+    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.32"
     assert run(pathlib.Path(d) / "missing").returncode == 1
 print("CLI checks passed")
