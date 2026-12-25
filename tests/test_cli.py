@@ -20,7 +20,9 @@ with tempfile.TemporaryDirectory() as d:
         assert f"Size: {len(data)} bytes" in result.stdout
     # Two grayscale rows, each with one filter byte and 300 pixels.
     header = png_header(300, 2)
-    image = header + png_chunk(b"IDAT", zlib.compress(b"\0" * (301 * 2))) + png_chunk(b"IEND", b"")
+    body = header + png_chunk(b"IDAT", zlib.compress(b"\0" * (301 * 2)))
+    iend = png_chunk(b"IEND", b"")
+    image = body + iend
     p.write_bytes(image)
     result = run(p)
     assert result.returncode == 0, result.stderr
@@ -31,6 +33,28 @@ with tempfile.TemporaryDirectory() as d:
     preview = " ".join(f"{byte:02X}" for byte in image[:16])
     assert "Header: " + preview in result.stdout.splitlines(), result.stdout
     assert p.read_bytes() == image
+    assert "PNG data after IEND: none" in result.stdout.splitlines(), result.stdout
+    # Place an IEND lookalike inside a chunk and split the real IEND across reads.
+    iend_start = 8192 - len(iend) // 2
+    padding = iend.ljust(iend_start - len(body) - 12, b"\0")
+    split_image = body + png_chunk(b"teSt", padding) + iend
+    for original, tail in [(image, b"\0"), (image, bytes(range(4))), (split_image, b"extra" + iend)]:
+        p.write_bytes(original + tail)
+        result = run(p)
+        assert result.returncode == 0, result.stderr
+        offset = len(original)
+        unit = "byte" if len(tail) == 1 else "bytes"
+        expected = f"PNG data after IEND: {len(tail)} {unit} at offset {offset} (0x{offset:X})"
+        assert expected in result.stdout.splitlines(), result.stdout
+        assert p.read_bytes() == original + tail
+    bad_end_crc = image[:-1] + bytes([image[-1] ^ 1])
+    for data in (body, image[:-1], bad_end_crc, bad_end_crc + iend, header + iend,
+                 body + png_chunk(b"IEND", b"x") + iend,
+                 body + struct.pack(">I", 0x80000000) + b"teSt" + bytes(4) + iend):
+        p.write_bytes(data)
+        result = run(p)
+        assert result.returncode == 0, result.stderr
+        assert "PNG data after IEND: unavailable (IEND not confirmed)" in result.stdout.splitlines(), result.stdout
     # Change a field or the checksum itself without altering the rest of the PNG.
     changed_width = image[:16] + struct.pack(">I", 301) + image[20:]
     changed_crc = image[:29] + bytes(4) + image[33:]
@@ -68,6 +92,7 @@ with tempfile.TemporaryDirectory() as d:
     assert "Embedded signature at offset 1 (0x1): PNG image" in out, out
     assert "PNG dimensions" not in out, out
     assert "PNG IHDR CRC:" not in out, out
+    assert "PNG data after IEND:" not in out, out
     p.write_bytes(b"A" * 8190 + b"\x89PNG\r\n\x1a\n")
     out = run(p).stdout
     assert "Embedded signature at offset 8190 (0x1FFE): PNG image" in out, out
@@ -279,6 +304,6 @@ with tempfile.TemporaryDirectory() as d:
     assert run().returncode == 2
     assert run("--help").returncode == 0
     version = run("--version")
-    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.32"
+    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.33"
     assert run(pathlib.Path(d) / "missing").returncode == 1
 print("CLI checks passed")
