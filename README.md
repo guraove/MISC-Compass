@@ -1,11 +1,12 @@
 # MISC-Compass 🧭
 
-面向 CTF MISC 初学者的离线文件分析与学习引导工具。它读取文件、展示线索并解释判断依据，帮助你决定下一步检查什么。当前为 **0.2.33 版本**，使用 C99 编写，无网络请求，不执行、解压或修改待分析文件。
+面向 CTF MISC 初学者的离线文件分析与学习引导工具。它读取文件、展示线索并解释判断依据，帮助你决定下一步检查什么。当前为 **0.2.34 版本**，使用 C99 编写，无网络请求，不执行、解压或修改待分析文件。
 
 ## 能做什么
 
 - 通过文件头识别 PNG、JPEG、ZIP、PDF、GIF、gzip、bzip2、XZ、Zstandard、RAR、7z、SQLite、PCAP、PCAPNG、Ogg、FLAC、ELF、MZ 和 RIFF 的常见签名，并区分 RIFF 中的 WAVE、WEBP 和 AVI。
 - 读取 PNG 声明的宽高，核对 `IHDR` 校验值，并报告 `IEND` 后额外数据的长度和起始偏移。
+- 比较文件开头的 RIFF 块声明长度与实际文件大小，报告相差的字节数和声明的结束位置。
 - 在独立结果区列出非零偏移处的常见文件头和 ZIP 记录标记。按偏移显示最靠前的 10 个匹配，包括结束位置相同的重叠签名，超出时提示结果被省略。
 - 输出文件大小、前 16 字节、ASCII 可打印字符比例和字节熵。
 - 列出前 10 条连续至少 4 字节的可打印 ASCII 字符串，标注十进制和十六进制起始偏移。每条最多预览 80 字节，超过时显示总长度和省略字节数。若还有更多字符串，程序会另行提示。
@@ -32,6 +33,16 @@ PCAPNG 识别检查字节序与块长度字段，但不验证整个数据块。g
 程序从文件开头的 PNG 签名和 `IHDR` 开始，按[数据块长度](https://www.w3.org/TR/png-3/#5Chunk-layout)逐块定位。见到 `IDAT` 后，只有位于块边界、数据长度为零且 CRC 正确的 [`IEND`](https://www.w3.org/TR/png-3/#11IEND) 才会被当作结束标记。这样可以跳过其他块内恰好相同的字节。
 
 `none` 表示文件恰好在结束块后终止。`unavailable` 表示无法确认结束位置，例如文件被截断或结束块的 CRC 不匹配。程序不校验中间块的 CRC，不解码像素，也不验证整张图片是否完好。
+
+### 如何核对 RIFF 长度
+
+在 WAV、WebP 或 AVI 文件中，先查看开头的 `RIFF` 标记。按 [RIFF 格式说明](https://learn.microsoft.com/en-us/windows/win32/xaudio2/resource-interchange-file-format--riff-)，偏移 `0x04` 处的 4 字节小端长度不含最初的 8 字节。例如，`24 01 00 00` 表示 292 字节，加上 8 后，首个 RIFF 块应占 300 字节，覆盖偏移 0 到 299。
+
+如果文件共 304 字节，程序会显示 `RIFF size: 4 bytes after declared end at offset 300 (0x12C)`。可从该偏移查看多出的 4 字节。若文件只有 293 字节，`7 bytes short` 表示实际长度比声明少 7 字节，文件可能被截断，也可能是长度字段有误。
+
+头部不足 12 字节或长度字段小于 4 时，程序显示 `unavailable`。部分[录音设备](https://www.vlsi.fi/fileadmin/datasheets/vs1063ds.pdf#page=62)会用 `0xFFFFFFFF` 暂代未知长度，程序遇到这个值也会跳过比较。
+
+这项检查只比较首个 RIFF 块和文件总长。额外字节可能包含对齐填充，[OpenDML AVI](https://loc.gov/preservation/digital/formats/fdd/fdd000442.shtml) 也允许后续 RIFF 块。即使长度吻合，也不能证明内部数据完整。
 
 ### 如何定位被截断的字符串
 
@@ -71,7 +82,7 @@ ctest --test-dir build -C Release --output-on-failure
 
 分析、帮助或版本信息输出写入失败时，程序会报告错误并返回非零状态。
 
-测试使用 Python 标准库生成 PNG、ZIP、gzip、bzip2 和 SQLite 文件，验证识别和只读行为。测试需要 Python 3，未安装 Python 时 CMake 不会注册测试。程序对文件流式读取，内存占用固定。大文件仍需完整读取，耗时随文件大小增长。
+测试使用 Python 标准库生成 PNG、WAV、ZIP、gzip、bzip2 和 SQLite 文件，验证识别和只读行为。测试需要 Python 3，未安装 Python 时 CMake 不会注册测试。程序对文件流式读取，内存占用固定。大文件仍需完整读取，耗时随文件大小增长。
 
 ## 学习路线
 

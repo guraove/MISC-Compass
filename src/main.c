@@ -50,6 +50,42 @@ static unsigned long read_be32(const unsigned char *data) {
         ((unsigned long)data[2]<<8) | (unsigned long)data[3];
 }
 
+static unsigned long read_le32(const unsigned char *data) {
+ return (unsigned long)data[0] | ((unsigned long)data[1]<<8) |
+        ((unsigned long)data[2]<<16) | ((unsigned long)data[3]<<24);
+}
+
+static void print_riff_size(const unsigned char *head, size_t available, unsigned long long size) {
+ unsigned long length;
+ unsigned long long end, difference;
+ if(available < 12) {
+  puts("RIFF size: unavailable (incomplete header)");
+  return;
+ }
+ length = read_le32(head+4);
+ if(length < 4) {
+  puts("RIFF size: unavailable (size field below 4)");
+  return;
+ }
+ if(length == 0xffffffffUL) {
+  puts("RIFF size: unavailable (0xFFFFFFFF may be a placeholder)");
+  return;
+ }
+ /* The first chunk's length includes the form type but excludes the first 8 bytes. */
+ end = length + 8ULL;
+ if(size == end) {
+  printf("RIFF size: match (%llu bytes including header)\n", end);
+  return;
+ }
+ difference = size > end ? size-end : end-size;
+ printf("RIFF size: %llu byte%s %s declared end at offset %llu (0x%llX)\n",
+        difference, difference == 1 ? "" : "s", size > end ? "after" : "short of", end, end);
+ if(size > end && (length & 1UL))
+  puts("  The first byte after the declared end may be alignment padding.");
+ if(size > end && !memcmp(head+8,"AVI ",4))
+  puts("  An AVI file can continue with another RIFF chunk.");
+}
+
 /* PNG processes the low bit first. Only IHDR and IEND need a CRC here. */
 static unsigned long png_crc32(const unsigned char *data, size_t length) {
  unsigned long crc = 0xffffffffUL;
@@ -136,7 +172,7 @@ static void print_png_header(const unsigned char *head, size_t available) {
 static int pcapng_header_valid(const unsigned char *data) {
  unsigned long length;
  if(!memcmp(data+8,pcapng_le,4))
-  length=(unsigned long)data[4] | ((unsigned long)data[5]<<8) | ((unsigned long)data[6]<<16) | ((unsigned long)data[7]<<24);
+  length=read_le32(data+4);
  else if(!memcmp(data+8,pcapng_be,4))
   length=read_be32(data+4);
  else return 0;
@@ -183,7 +219,7 @@ static int output_ok(void) {
  if(fflush(stdout)==EOF || ferror(stdout)) {fputs("Error writing output.\n",stderr); return 0;}
  return 1;
 }
-static void usage(const char *exe) { printf("MISC-Compass 0.2.33\nUsage: %s [--] <file>\n       %s --help\n       %s --version\n",exe,exe,exe); }
+static void usage(const char *exe) { printf("MISC-Compass 0.2.34\nUsage: %s [--] <file>\n       %s --help\n       %s --version\n",exe,exe,exe); }
 int main(int argc,char **argv) {
  FILE *f; unsigned char buf[8192], head[PNG_HEADER_BYTES]; size_t n,i,hn=0;
  unsigned long long count=0, freq[256]={0}, printable=0;
@@ -191,11 +227,11 @@ int main(int argc,char **argv) {
  StringScan strings={0};
  PngScan png_scan={0};
  unsigned char window[16]={0}; size_t wn=0; int embedded=0, more_embedded=0; const Signature *found[10]; unsigned long long offsets[10];
- if(argc==2 && !strcmp(argv[1],"--version")) { puts("MISC-Compass 0.2.33"); return output_ok()?0:1; }
+ if(argc==2 && !strcmp(argv[1],"--version")) { puts("MISC-Compass 0.2.34"); return output_ok()?0:1; }
  if(argc==2 && (!strcmp(argv[1],"--help") || !strcmp(argv[1],"-h"))) {usage(argv[0]); return output_ok()?0:1;}
  if((argc==2 && !strcmp(argv[1],"--")) || (argc!=2 && !(argc==3 && !strcmp(argv[1],"--")))) {usage(argv[0]); return 2;}
  f=fopen(argv[argc-1],"rb"); if(!f) {perror("Cannot open file"); return 1;}
- puts("MISC-Compass 0.2.33 | offline, read-only analysis");
+ puts("MISC-Compass 0.2.34 | offline, read-only analysis");
  printf("Printable ASCII strings (first %d, minimum %d characters; truncated at %d):\n",
         STRING_LIMIT, STRING_MIN, STRING_PREVIEW);
  while((n=fread(buf,1,sizeof buf,f))>0) for(i=0;i<n;i++) {
@@ -257,6 +293,7 @@ int main(int argc,char **argv) {
  else if(match && match->bytes==wav && hn>=12 && !memcmp(head+8,"AVI ",4))
   puts("\nPossible type: RIFF/AVI video");
  else printf("\nPossible type: %s\n",match?match->name:"unknown");
+ if(match && match->bytes==wav) print_riff_size(head,hn,count);
  if(match && match->bytes==png) {
   print_png_header(head,hn);
   print_png_trailer(png_scan.end,count);

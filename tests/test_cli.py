@@ -1,4 +1,4 @@
-import bz2, gzip, hashlib, io, pathlib, sqlite3, struct, subprocess, sys, tempfile, zipfile, zlib
+import bz2, gzip, hashlib, io, pathlib, sqlite3, struct, subprocess, sys, tempfile, wave, zipfile, zlib
 exe = sys.argv[1]
 def run(*args):
     return subprocess.run([exe, *map(str, args)], capture_output=True, text=True)
@@ -270,6 +270,38 @@ with tempfile.TemporaryDirectory() as d:
     p.write_bytes(b"hello\0world\0")
     out = run(p).stdout
     assert "[offset 0 (0x0)] hello" in out and "[offset 6 (0x6)] world" in out, out
+    # A real WAV with a length field spanning more than one byte.
+    audio = io.BytesIO()
+    with wave.open(audio, "wb") as writer:
+        writer.setnchannels(1)
+        writer.setsampwidth(1)
+        writer.setframerate(8000)
+        writer.writeframes(b"\x80" * 256)
+    wav = audio.getvalue()
+    end = f"offset {len(wav)} (0x{len(wav):X})"
+    for data, expected in [
+        (wav, f"match ({len(wav)} bytes including header)"),
+        (wav[:-7], f"7 bytes short of declared end at {end}"),
+        (wav + b"\0", f"1 byte after declared end at {end}"),
+        (wav + b"PK\x03\x04", f"4 bytes after declared end at {end}"),
+        (wav[:11], "unavailable (incomplete header)"),
+        (b"RIFF" + struct.pack("<I", 3) + b"WAVE", "unavailable (size field below 4)"),
+        (b"RIFF" + b"\xff" * 4 + b"WAVE", "unavailable (0xFFFFFFFF may be a placeholder)"),
+        (b"RIFF" + struct.pack("<I", 0xfffffffe) + b"WEBP",
+         "4294967290 bytes short of declared end at offset 4294967302 (0x100000006)"),
+    ]:
+        p.write_bytes(data)
+        result = run(p)
+        assert result.returncode == 0, result.stderr
+        assert f"RIFF size: {expected}" in result.stdout.splitlines(), result.stdout
+        assert p.read_bytes() == data
+    p.write_bytes(b"RIFF" + struct.pack("<I", 5) + b"WAVEa\0")
+    assert "alignment padding" in run(p).stdout
+    p.write_bytes(b"RIFF" + struct.pack("<I", 4) + b"AVI " + b"RIFF" + struct.pack("<I", 4) + b"AVIX")
+    assert "another RIFF chunk" in run(p).stdout
+    p.write_bytes(b"\0" + wav)
+    out = run(p).stdout
+    assert "Embedded signature at offset 1 (0x1): RIFF container" in out and "RIFF size:" not in out, out
     for subtype, expected in [(b"WAVE", "RIFF/WAVE audio"), (b"WEBP", "RIFF/WEBP image"), (b"AVI ", "RIFF/AVI video"), (b"????", "RIFF container")]:
         p.write_bytes(b"RIFF" + b"\0" * 4 + subtype)
         assert "Possible type: " + expected in run(p).stdout
@@ -304,6 +336,6 @@ with tempfile.TemporaryDirectory() as d:
     assert run().returncode == 2
     assert run("--help").returncode == 0
     version = run("--version")
-    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.33"
+    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.34"
     assert run(pathlib.Path(d) / "missing").returncode == 1
 print("CLI checks passed")
