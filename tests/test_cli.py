@@ -18,6 +18,40 @@ with tempfile.TemporaryDirectory() as d:
         assert result.returncode == 0, result.stderr
         assert expected in result.stdout, result.stdout
         assert f"Size: {len(data)} bytes" in result.stdout
+    # A 1 x 1 image on a larger logical screen, with black and white palette entries.
+    screen = struct.pack("<HHBBB", 300, 2, 0x80, 0, 0)
+    palette = bytes.fromhex("00 00 00 FF FF FF")
+    frame = bytes.fromhex("2C 00 00 00 00 01 00 01 00 00 02 02 44 01 00 3B")
+    for magic in (b"GIF87a", b"GIF89a"):
+        gif = magic + screen + palette + frame
+        p.write_bytes(gif)
+        result = run(p)
+        assert result.returncode == 0 and "Possible type: GIF image" in result.stdout, result.stdout
+        assert "GIF logical screen (declared): 300 x 2 pixels" in result.stdout.splitlines(), result.stdout
+        assert "GIF global color table: 2 entries declared (6 bytes)" in result.stdout.splitlines(), result.stdout
+        assert p.read_bytes() == gif
+    for length in (6, 10, 12):
+        p.write_bytes(gif[:length])
+        out = run(p).stdout
+        assert "GIF logical screen: unavailable (incomplete descriptor)" in out, out
+        assert "GIF global color table:" not in out, out
+    for w, h in [(0, 1), (1, 0)]:
+        p.write_bytes(b"GIF89a" + struct.pack("<HHBBB", w, h, 0, 0, 0))
+        assert "GIF logical screen: unavailable (zero width or height)" in run(p).stdout
+    for flags, available, expected in [
+        (0x77, 0, "none declared"),
+        (0x80, 5, "2 entries declared (6 bytes), 1 byte short"),
+        (0xf1, 12, "4 entries declared (12 bytes)"),
+        (0x87, 0, "256 entries declared (768 bytes), 768 bytes short"),
+        (0xff, 768, "256 entries declared (768 bytes)"),
+    ]:
+        p.write_bytes(b"GIF89a" + struct.pack("<HHBBB", 1, 1, flags, 0, 0) + bytes(available))
+        out = run(p).stdout
+        assert f"GIF global color table: {expected}" in out.splitlines(), out
+    p.write_bytes(b"\0" + gif)
+    out = run(p).stdout
+    assert "Embedded signature at offset 1 (0x1): GIF image" in out, out
+    assert "GIF logical screen" not in out and "GIF global color table" not in out, out
     # Two grayscale rows, each with one filter byte and 300 pixels.
     header = png_header(300, 2)
     body = header + png_chunk(b"IDAT", zlib.compress(b"\0" * (301 * 2)))
@@ -336,6 +370,6 @@ with tempfile.TemporaryDirectory() as d:
     assert run().returncode == 2
     assert run("--help").returncode == 0
     version = run("--version")
-    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.34"
+    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.35"
     assert run(pathlib.Path(d) / "missing").returncode == 1
 print("CLI checks passed")

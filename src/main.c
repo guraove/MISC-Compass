@@ -55,6 +55,40 @@ static unsigned long read_le32(const unsigned char *data) {
         ((unsigned long)data[2]<<16) | ((unsigned long)data[3]<<24);
 }
 
+static unsigned int read_le16(const unsigned char *data) {
+ return (unsigned int)data[0] | ((unsigned int)data[1]<<8);
+}
+
+static void print_gif_screen(const unsigned char *head, size_t available, unsigned long long size) {
+ /* The six-byte signature is followed by the seven-byte logical screen descriptor. */
+ enum { GIF_SCREEN_END = 13 };
+ unsigned int width, height, entries, bytes;
+ if(available < GIF_SCREEN_END) {
+  puts("GIF logical screen: unavailable (incomplete descriptor)");
+  return;
+ }
+ width = read_le16(head+6);
+ height = read_le16(head+8);
+ if(!width || !height)
+  puts("GIF logical screen: unavailable (zero width or height)");
+ else
+  printf("GIF logical screen (declared): %u x %u pixels\n", width, height);
+
+ /* Bit 7 enables the global table. The low three bits encode its size. */
+ if(!(head[10] & 0x80)) {
+  puts("GIF global color table: none declared");
+  return;
+ }
+ entries = 1U << ((head[10] & 7) + 1);
+ bytes = 3 * entries;
+ printf("GIF global color table: %u entries declared (%u bytes)", entries, bytes);
+ if(size < GIF_SCREEN_END + bytes) {
+  unsigned long long missing = GIF_SCREEN_END + bytes - size;
+  printf(", %llu byte%s short", missing, missing == 1 ? "" : "s");
+ }
+ putchar('\n');
+}
+
 static void print_riff_size(const unsigned char *head, size_t available, unsigned long long size) {
  unsigned long length;
  unsigned long long end, difference;
@@ -219,7 +253,7 @@ static int output_ok(void) {
  if(fflush(stdout)==EOF || ferror(stdout)) {fputs("Error writing output.\n",stderr); return 0;}
  return 1;
 }
-static void usage(const char *exe) { printf("MISC-Compass 0.2.34\nUsage: %s [--] <file>\n       %s --help\n       %s --version\n",exe,exe,exe); }
+static void usage(const char *exe) { printf("MISC-Compass 0.2.35\nUsage: %s [--] <file>\n       %s --help\n       %s --version\n",exe,exe,exe); }
 int main(int argc,char **argv) {
  FILE *f; unsigned char buf[8192], head[PNG_HEADER_BYTES]; size_t n,i,hn=0;
  unsigned long long count=0, freq[256]={0}, printable=0;
@@ -227,11 +261,11 @@ int main(int argc,char **argv) {
  StringScan strings={0};
  PngScan png_scan={0};
  unsigned char window[16]={0}; size_t wn=0; int embedded=0, more_embedded=0; const Signature *found[10]; unsigned long long offsets[10];
- if(argc==2 && !strcmp(argv[1],"--version")) { puts("MISC-Compass 0.2.34"); return output_ok()?0:1; }
+ if(argc==2 && !strcmp(argv[1],"--version")) { puts("MISC-Compass 0.2.35"); return output_ok()?0:1; }
  if(argc==2 && (!strcmp(argv[1],"--help") || !strcmp(argv[1],"-h"))) {usage(argv[0]); return output_ok()?0:1;}
  if((argc==2 && !strcmp(argv[1],"--")) || (argc!=2 && !(argc==3 && !strcmp(argv[1],"--")))) {usage(argv[0]); return 2;}
  f=fopen(argv[argc-1],"rb"); if(!f) {perror("Cannot open file"); return 1;}
- puts("MISC-Compass 0.2.34 | offline, read-only analysis");
+ puts("MISC-Compass 0.2.35 | offline, read-only analysis");
  printf("Printable ASCII strings (first %d, minimum %d characters; truncated at %d):\n",
         STRING_LIMIT, STRING_MIN, STRING_PREVIEW);
  while((n=fread(buf,1,sizeof buf,f))>0) for(i=0;i<n;i++) {
@@ -293,6 +327,7 @@ int main(int argc,char **argv) {
  else if(match && match->bytes==wav && hn>=12 && !memcmp(head+8,"AVI ",4))
   puts("\nPossible type: RIFF/AVI video");
  else printf("\nPossible type: %s\n",match?match->name:"unknown");
+ if(match && (match->bytes==gif87 || match->bytes==gif89)) print_gif_screen(head,hn,count);
  if(match && match->bytes==wav) print_riff_size(head,hn,count);
  if(match && match->bytes==png) {
   print_png_header(head,hn);
