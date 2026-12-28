@@ -132,6 +132,23 @@ with tempfile.TemporaryDirectory() as d:
     assert "Embedded signature at offset 8190 (0x1FFE): PNG image" in out, out
     p.write_bytes(b"\x89PNG\r\n\x1a\n")
     assert "Embedded signature at offset" not in run(p).stdout
+    # Starts in the last 16 bytes must appear exactly once, even across a read.
+    suffix = b"MZGIF87aGIF89aMZ"
+    for start in (0, 1, 8176, 8191):
+        p.write_bytes(b"\0" * start + suffix)
+        out = run(p).stdout
+        hits = [line for line in out.splitlines() if line.startswith("  Embedded signature at offset")]
+        expected = []
+        for delta, name in [(0, "Possible DOS/PE executable"), (2, "GIF image"),
+                            (8, "GIF image"), (14, "Possible DOS/PE executable")]:
+            off = start + delta
+            if off:
+                expected.append(f"  Embedded signature at offset {off} (0x{off:X}): {name}")
+        assert hits == expected, out
+    # A truncated longer signature can still contain a complete shorter one.
+    p.write_bytes(b"\0\x1f\x8b\x08\0MZ")
+    out = run(p).stdout
+    assert "gzip stream" not in out and "offset 5 (0x5): Possible DOS/PE executable" in out, out
     p.write_bytes(b"hello world\0" + b"\x89PNG\r\n\x1a\n" + b"another string")
     out = run(p).stdout
     assert out.index("hello world") < out.index("another string") < out.index("Embedded signatures (first 10):") < out.index("Embedded signature at offset"), out
@@ -370,6 +387,6 @@ with tempfile.TemporaryDirectory() as d:
     assert run().returncode == 2
     assert run("--help").returncode == 0
     version = run("--version")
-    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.35"
+    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.36"
     assert run(pathlib.Path(d) / "missing").returncode == 1
 print("CLI checks passed")

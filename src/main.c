@@ -222,6 +222,48 @@ static int signature_matches(const Signature *sig, const unsigned char *data, si
         (sig->bytes!=pcapng || pcapng_header_valid(data)) &&
         (sig->bytes!=bzip || (data[sig->length]>='1' && data[sig->length]<='9'));
 }
+
+enum { SIGNATURE_COUNT = sizeof sigs/sizeof sigs[0], EMBEDDED_LIMIT = 10 };
+typedef struct Candidate {
+ const Signature *sig;
+ const struct Candidate *next;
+} Candidate;
+typedef struct {
+ Candidate nodes[SIGNATURE_COUNT];
+ const Candidate *first[256];
+ const Signature *found[EMBEDDED_LIMIT];
+ unsigned long long offsets[EMBEDDED_LIMIT];
+ size_t count;
+ int more;
+} EmbeddedScan;
+
+/* Prepend in reverse so rules with the same first byte keep their table order. */
+static void index_signatures(EmbeddedScan *scan) {
+ size_t i;
+ for(i=SIGNATURE_COUNT; i>0; i--) {
+  Candidate *node = &scan->nodes[i-1];
+  unsigned char key = sigs[i-1].bytes[0];
+  node->sig = &sigs[i-1];
+  node->next = scan->first[key];
+  scan->first[key] = node;
+ }
+}
+
+static void scan_embedded_start(EmbeddedScan *scan, const unsigned char *data,
+                                size_t available, unsigned long long offset) {
+ const Candidate *node;
+ for(node=scan->first[data[0]]; node; node=node->next) {
+  if(!signature_matches(node->sig,data,available)) continue;
+  if(scan->count == EMBEDDED_LIMIT) {
+   scan->more = 1;
+   return;
+  }
+  scan->offsets[scan->count] = offset;
+  scan->found[scan->count] = node->sig;
+  scan->count++;
+ }
+}
+
 /* At nonzero offsets, a ZIP record need not start a separate archive. */
 static const char *embedded_name(const Signature *sig) {
  if(sig->bytes==zip) return "ZIP local file header";
@@ -253,19 +295,21 @@ static int output_ok(void) {
  if(fflush(stdout)==EOF || ferror(stdout)) {fputs("Error writing output.\n",stderr); return 0;}
  return 1;
 }
-static void usage(const char *exe) { printf("MISC-Compass 0.2.35\nUsage: %s [--] <file>\n       %s --help\n       %s --version\n",exe,exe,exe); }
+static void usage(const char *exe) { printf("MISC-Compass 0.2.36\nUsage: %s [--] <file>\n       %s --help\n       %s --version\n",exe,exe,exe); }
 int main(int argc,char **argv) {
  FILE *f; unsigned char buf[8192], head[PNG_HEADER_BYTES]; size_t n,i,hn=0;
  unsigned long long count=0, freq[256]={0}, printable=0;
  double entropy=0; const Signature *match=NULL;
  StringScan strings={0};
  PngScan png_scan={0};
- unsigned char window[16]={0}; size_t wn=0; int embedded=0, more_embedded=0; const Signature *found[10]; unsigned long long offsets[10];
- if(argc==2 && !strcmp(argv[1],"--version")) { puts("MISC-Compass 0.2.35"); return output_ok()?0:1; }
+ unsigned char window[16]={0}; size_t wn=0;
+ EmbeddedScan embedded={0};
+ if(argc==2 && !strcmp(argv[1],"--version")) { puts("MISC-Compass 0.2.36"); return output_ok()?0:1; }
  if(argc==2 && (!strcmp(argv[1],"--help") || !strcmp(argv[1],"-h"))) {usage(argv[0]); return output_ok()?0:1;}
  if((argc==2 && !strcmp(argv[1],"--")) || (argc!=2 && !(argc==3 && !strcmp(argv[1],"--")))) {usage(argv[0]); return 2;}
  f=fopen(argv[argc-1],"rb"); if(!f) {perror("Cannot open file"); return 1;}
- puts("MISC-Compass 0.2.35 | offline, read-only analysis");
+ index_signatures(&embedded);
+ puts("MISC-Compass 0.2.36 | offline, read-only analysis");
  printf("Printable ASCII strings (first %d, minimum %d characters; truncated at %d):\n",
         STRING_LIMIT, STRING_MIN, STRING_PREVIEW);
  while((n=fread(buf,1,sizeof buf,f))>0) for(i=0;i<n;i++) {
@@ -273,28 +317,15 @@ int main(int argc,char **argv) {
   /* Keep a rolling window so signatures crossing read boundaries are found. */
   if(wn<sizeof window) window[wn++]=c;
   else {memmove(window,window+1,sizeof window-1); window[sizeof window-1]=c;}
-  if(!more_embedded || count-offsets[9]<sizeof window) {
-   size_t j;
-   for(j=0;j<sizeof sigs/sizeof sigs[0];j++) {
-    size_t len=signature_length(&sigs[j]);
-    if(wn>=len && count+1>len && signature_matches(&sigs[j],window+wn-len,len)) {
-     unsigned long long off=count+1-(unsigned long long)len;
-     int pos=0, k;
-     while(pos<embedded && offsets[pos]<=off) pos++;
-     if(embedded<10) embedded++; else more_embedded=1;
-     if(pos<10) {
-      for(k=embedded-1;k>pos;k--) { offsets[k]=offsets[k-1]; found[k]=found[k-1]; }
-      offsets[pos]=off; found[pos]=&sigs[j];
-     }
-    }
-   }
-  }
   if(hn<sizeof head) {
    head[hn++]=c;
    if(hn==PNG_HEADER_BYTES && !memcmp(head,png,sizeof png) && has_png_ihdr(head))
     png_scan.check_at = PNG_HEADER_BYTES + PNG_CHUNK_OVERHEAD;
   }
   freq[c]++; count++;
+  /* A full window covers the longest rule. Check starts in order, skipping offset 0. */
+  if(!embedded.more && wn==sizeof window && count>wn)
+   scan_embedded_start(&embedded,window,wn,count-wn);
   if(count==png_scan.check_at && wn>=PNG_CHUNK_OVERHEAD)
    scan_png_chunk(&png_scan,window+wn-PNG_CHUNK_OVERHEAD);
   if(c>=32 && c<=126) {
@@ -307,15 +338,20 @@ int main(int argc,char **argv) {
   }
  }
  if(ferror(f)) {fputs("Error reading file.\n",stderr); fclose(f); return 1;}
+ /* The first byte was checked above or is the file header for a short file. */
+ for(i=1; i<wn && !embedded.more; i++)
+  scan_embedded_start(&embedded,window+i,wn-i,count-wn+i);
  finish_string(&strings);
  if(!strings.matches) puts("  (none)");
  if(strings.matches > STRING_LIMIT) printf("  Additional strings omitted after the first %d.\n", STRING_LIMIT);
- puts("\nEmbedded signatures (first 10):");
- if(!embedded) puts("  (none)");
- for(i=0;i<(size_t)embedded;i++) printf("  Embedded signature at offset %llu (0x%llX): %s\n",offsets[i],offsets[i],embedded_name(found[i]));
- if(more_embedded) puts("  Additional signatures omitted after the first 10.");
+ printf("\nEmbedded signatures (first %d):\n",EMBEDDED_LIMIT);
+ if(!embedded.count) puts("  (none)");
+ for(i=0; i<embedded.count; i++)
+  printf("  Embedded signature at offset %llu (0x%llX): %s\n",
+         embedded.offsets[i],embedded.offsets[i],embedded_name(embedded.found[i]));
+ if(embedded.more) printf("  Additional signatures omitted after the first %d.\n",EMBEDDED_LIMIT);
  fclose(f);
- for(i=0;i<sizeof sigs/sizeof sigs[0];i++) if(signature_matches(&sigs[i],head,hn)) {match=&sigs[i]; break;}
+ for(i=0;i<SIGNATURE_COUNT;i++) if(signature_matches(&sigs[i],head,hn)) {match=&sigs[i]; break;}
  for(i=0;i<256;i++) if(freq[i] && count) {double p=(double)freq[i]/(double)count; entropy-=p*log(p)/log(2.0);}
  printf("\nSize: %llu bytes\nHeader:",count);
  for(i=0;i<hn && i<HEADER_PREVIEW;i++) printf(" %02X",head[i]);
@@ -335,7 +371,7 @@ int main(int argc,char **argv) {
  }
  if(count) printf("ASCII printable bytes: %.1f%%\nEntropy: %.3f bits/byte\n",100.0*(double)printable/(double)count,entropy);
  else puts("ASCII printable bytes: unavailable (empty file)\nEntropy: unavailable (empty file)");
- puts("Embedded signatures are byte-pattern clues only; matches may be coincidental and are capped at 10.");
+ printf("Embedded signatures are byte-pattern clues only; matches may be coincidental and are capped at %d.\n",EMBEDDED_LIMIT);
  puts("\nWhy: file signatures compare bytes at offset 0; extensions can be misleading. A match does not validate the file.");
  puts("Entropy measures byte diversity, not encryption: compressed and random-looking data can also score high. Small files can be misleading.");
  if(match && match->bytes==wav && hn>=12 && !memcmp(head+8,"WAVE",4))
