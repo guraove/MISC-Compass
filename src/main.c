@@ -212,6 +212,16 @@ static int pcapng_header_valid(const unsigned char *data) {
  else return 0;
  return length>=28 && (length%4)==0;
 }
+/* Only check offset zero. The UTF-32LE mark starts with the UTF-16LE mark. */
+static const char *bom_encoding(const unsigned char *head, size_t available) {
+ if(available>=4 && !memcmp(head,"\xff\xfe\x00\x00",4)) return "UTF-32LE";
+ if(available>=4 && !memcmp(head,"\x00\x00\xfe\xff",4)) return "UTF-32BE";
+ if(available>=3 && !memcmp(head,"\xef\xbb\xbf",3)) return "UTF-8";
+ if(available>=2 && !memcmp(head,"\xff\xfe",2)) return "UTF-16LE";
+ if(available>=2 && !memcmp(head,"\xfe\xff",2)) return "UTF-16BE";
+ return NULL;
+}
+
 static size_t signature_length(const Signature *sig) {
  return sig->bytes==pcapng ? 12 : sig->bytes==gz ? 10 : sig->length + (sig->bytes==bzip ? 1 : 0);
 }
@@ -295,21 +305,22 @@ static int output_ok(void) {
  if(fflush(stdout)==EOF || ferror(stdout)) {fputs("Error writing output.\n",stderr); return 0;}
  return 1;
 }
-static void usage(const char *exe) { printf("MISC-Compass 0.2.36\nUsage: %s [--] <file>\n       %s --help\n       %s --version\n",exe,exe,exe); }
+static void usage(const char *exe) { printf("MISC-Compass 0.2.37\nUsage: %s [--] <file>\n       %s --help\n       %s --version\n",exe,exe,exe); }
 int main(int argc,char **argv) {
  FILE *f; unsigned char buf[8192], head[PNG_HEADER_BYTES]; size_t n,i,hn=0;
  unsigned long long count=0, freq[256]={0}, printable=0;
  double entropy=0; const Signature *match=NULL;
+ const char *encoding;
  StringScan strings={0};
  PngScan png_scan={0};
  unsigned char window[16]={0}; size_t wn=0;
  EmbeddedScan embedded={0};
- if(argc==2 && !strcmp(argv[1],"--version")) { puts("MISC-Compass 0.2.36"); return output_ok()?0:1; }
+ if(argc==2 && !strcmp(argv[1],"--version")) { puts("MISC-Compass 0.2.37"); return output_ok()?0:1; }
  if(argc==2 && (!strcmp(argv[1],"--help") || !strcmp(argv[1],"-h"))) {usage(argv[0]); return output_ok()?0:1;}
  if((argc==2 && !strcmp(argv[1],"--")) || (argc!=2 && !(argc==3 && !strcmp(argv[1],"--")))) {usage(argv[0]); return 2;}
  f=fopen(argv[argc-1],"rb"); if(!f) {perror("Cannot open file"); return 1;}
  index_signatures(&embedded);
- puts("MISC-Compass 0.2.36 | offline, read-only analysis");
+ puts("MISC-Compass 0.2.37 | offline, read-only analysis");
  printf("Printable ASCII strings (first %d, minimum %d characters; truncated at %d):\n",
         STRING_LIMIT, STRING_MIN, STRING_PREVIEW);
  while((n=fread(buf,1,sizeof buf,f))>0) for(i=0;i<n;i++) {
@@ -352,6 +363,7 @@ int main(int argc,char **argv) {
  if(embedded.more) printf("  Additional signatures omitted after the first %d.\n",EMBEDDED_LIMIT);
  fclose(f);
  for(i=0;i<SIGNATURE_COUNT;i++) if(signature_matches(&sigs[i],head,hn)) {match=&sigs[i]; break;}
+ encoding=match ? NULL : bom_encoding(head,hn);
  for(i=0;i<256;i++) if(freq[i] && count) {double p=(double)freq[i]/(double)count; entropy-=p*log(p)/log(2.0);}
  printf("\nSize: %llu bytes\nHeader:",count);
  for(i=0;i<hn && i<HEADER_PREVIEW;i++) printf(" %02X",head[i]);
@@ -362,6 +374,7 @@ int main(int argc,char **argv) {
   puts("\nPossible type: RIFF/WEBP image");
  else if(match && match->bytes==wav && hn>=12 && !memcmp(head+8,"AVI ",4))
   puts("\nPossible type: RIFF/AVI video");
+ else if(encoding) printf("\nPossible type: text (BOM suggests %s)\n",encoding);
  else printf("\nPossible type: %s\n",match?match->name:"unknown");
  if(match && (match->bytes==gif87 || match->bytes==gif89)) print_gif_screen(head,hn,count);
  if(match && match->bytes==wav) print_riff_size(head,hn,count);
@@ -380,6 +393,8 @@ int main(int argc,char **argv) {
   puts("Next: Inspect image metadata and animation frames.");
  else if(match && match->bytes==wav && hn>=12 && !memcmp(head+8,"AVI ",4))
   puts("Next: Inspect video metadata and streams.");
+ else if(encoding)
+  printf("Next: Try opening a copy as %s in a text editor. The byte order mark (BOM) is only a hint.\n",encoding);
  else printf("Next: %s\n",match?match->next:"Check the hex header, filename and strings; an unknown signature does not imply malicious content.");
  puts("Treat extracted strings as untrusted clues. Avoid running unknown files.");
  return output_ok()?0:1;

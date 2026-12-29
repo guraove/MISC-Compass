@@ -1,4 +1,4 @@
-import bz2, gzip, hashlib, io, pathlib, sqlite3, struct, subprocess, sys, tempfile, wave, zipfile, zlib
+import bz2, codecs, gzip, hashlib, io, pathlib, sqlite3, struct, subprocess, sys, tempfile, wave, zipfile, zlib
 exe = sys.argv[1]
 def run(*args):
     return subprocess.run([exe, *map(str, args)], capture_output=True, text=True)
@@ -18,6 +18,27 @@ with tempfile.TemporaryDirectory() as d:
         assert result.returncode == 0, result.stderr
         assert expected in result.stdout, result.stdout
         assert f"Size: {len(data)} bytes" in result.stdout
+    for marker, encoding in [
+        (codecs.BOM_UTF8, "UTF-8"),
+        (codecs.BOM_UTF16_LE, "UTF-16LE"),
+        (codecs.BOM_UTF16_BE, "UTF-16BE"),
+        (codecs.BOM_UTF32_LE, "UTF-32LE"),
+        (codecs.BOM_UTF32_BE, "UTF-32BE"),
+    ]:
+        for data in (marker, marker + "MISC".encode(encoding)):
+            p.write_bytes(data)
+            result = run(p)
+            assert result.returncode == 0, result.stderr
+            assert f"Possible type: text (BOM suggests {encoding})" in result.stdout.splitlines(), result.stdout
+            assert f"Next: Try opening a copy as {encoding} in a text editor." in result.stdout, result.stdout
+            assert p.read_bytes() == data
+        p.write_bytes(b"X" + marker)
+        out = run(p).stdout
+        assert "Possible type: unknown" in out and "Embedded signature at offset" not in out, out
+    for data in (b"\xef\xbb", b"\xff", b"\xfe", b"\x00\x00\xfe", "MISC".encode("utf-16-le")):
+        p.write_bytes(data)
+        out = run(p).stdout
+        assert "Possible type: unknown" in out and "BOM" not in out, out
     # A 1 x 1 image on a larger logical screen, with black and white palette entries.
     screen = struct.pack("<HHBBB", 300, 2, 0x80, 0, 0)
     palette = bytes.fromhex("00 00 00 FF FF FF")
@@ -387,6 +408,6 @@ with tempfile.TemporaryDirectory() as d:
     assert run().returncode == 2
     assert run("--help").returncode == 0
     version = run("--version")
-    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.36"
+    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.37"
     assert run(pathlib.Path(d) / "missing").returncode == 1
 print("CLI checks passed")
