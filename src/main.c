@@ -120,6 +120,58 @@ static void print_riff_size(const unsigned char *head, size_t available, unsigne
   puts("  An AVI file can continue with another RIFF chunk.");
 }
 
+enum { WAVE_FMT_BYTES = 16 };
+typedef struct {
+ unsigned long long riff_end, check_at, fmt_end;
+ unsigned char fmt[WAVE_FMT_BYTES];
+} WaveScan;
+
+/* The window ends at a chunk header or at the first 16 bytes of the fmt payload. */
+static void scan_wave_chunk(WaveScan *scan, const unsigned char *window_end) {
+ const unsigned char *header = window_end - 8;
+ unsigned long long start = scan->check_at, end;
+ unsigned long length;
+ scan->check_at = 0;
+ if(scan->fmt_end) {
+  memcpy(scan->fmt, window_end - WAVE_FMT_BYTES, WAVE_FMT_BYTES);
+  return;
+ }
+ length = read_le32(header+4);
+ end = start + length;
+ if(end > scan->riff_end) return;
+ if(!memcmp(header,"fmt ",4)) {
+  if(length < WAVE_FMT_BYTES) return;
+  scan->fmt_end = end;
+  scan->check_at = start + WAVE_FMT_BYTES;
+ } else {
+  /* The length excludes the pad byte after an odd-sized payload. */
+  end += length & 1UL;
+  if(end + 8 <= scan->riff_end) scan->check_at = end + 8;
+ }
+}
+
+static void print_wave_format(const WaveScan *scan, unsigned long long size) {
+ unsigned int tag, channels, bits;
+ unsigned long rate;
+ if(!scan->fmt_end || scan->fmt_end > size) {
+  puts("WAVE format: unavailable (fmt chunk not confirmed)");
+  return;
+ }
+ tag = read_le16(scan->fmt);
+ if(tag != 1) {
+  printf("WAVE format (declared): tag 0x%04X (only PCM tag 0x0001 is decoded)\n", tag);
+  return;
+ }
+ channels = read_le16(scan->fmt+2);
+ rate = read_le32(scan->fmt+4);
+ bits = read_le16(scan->fmt+14);
+ if(!channels || !rate || !bits)
+  puts("WAVE format: unavailable (zero channel count, sample rate or bit depth)");
+ else
+  printf("WAVE format (declared): PCM, %u channel%s, %lu Hz, %u bit%s/sample\n",
+         channels, channels == 1 ? "" : "s", rate, bits, bits == 1 ? "" : "s");
+}
+
 /* PNG processes the low bit first. Only IHDR and IEND need a CRC here. */
 static unsigned long png_crc32(const unsigned char *data, size_t length) {
  unsigned long crc = 0xffffffffUL;
@@ -305,7 +357,7 @@ static int output_ok(void) {
  if(fflush(stdout)==EOF || ferror(stdout)) {fputs("Error writing output.\n",stderr); return 0;}
  return 1;
 }
-static void usage(const char *exe) { printf("MISC-Compass 0.2.37\nUsage: %s [--] <file>\n       %s --help\n       %s --version\n",exe,exe,exe); }
+static void usage(const char *exe) { printf("MISC-Compass 0.2.38\nUsage: %s [--] <file>\n       %s --help\n       %s --version\n",exe,exe,exe); }
 int main(int argc,char **argv) {
  FILE *f; unsigned char buf[8192], head[PNG_HEADER_BYTES]; size_t n,i,hn=0;
  unsigned long long count=0, freq[256]={0}, printable=0;
@@ -313,14 +365,16 @@ int main(int argc,char **argv) {
  const char *encoding;
  StringScan strings={0};
  PngScan png_scan={0};
+ WaveScan wave_scan={0};
+ int is_wave=0;
  unsigned char window[16]={0}; size_t wn=0;
  EmbeddedScan embedded={0};
- if(argc==2 && !strcmp(argv[1],"--version")) { puts("MISC-Compass 0.2.37"); return output_ok()?0:1; }
+ if(argc==2 && !strcmp(argv[1],"--version")) { puts("MISC-Compass 0.2.38"); return output_ok()?0:1; }
  if(argc==2 && (!strcmp(argv[1],"--help") || !strcmp(argv[1],"-h"))) {usage(argv[0]); return output_ok()?0:1;}
  if((argc==2 && !strcmp(argv[1],"--")) || (argc!=2 && !(argc==3 && !strcmp(argv[1],"--")))) {usage(argv[0]); return 2;}
  f=fopen(argv[argc-1],"rb"); if(!f) {perror("Cannot open file"); return 1;}
  index_signatures(&embedded);
- puts("MISC-Compass 0.2.37 | offline, read-only analysis");
+ puts("MISC-Compass 0.2.38 | offline, read-only analysis");
  printf("Printable ASCII strings (first %d, minimum %d characters; truncated at %d):\n",
         STRING_LIMIT, STRING_MIN, STRING_PREVIEW);
  while((n=fread(buf,1,sizeof buf,f))>0) for(i=0;i<n;i++) {
@@ -330,6 +384,14 @@ int main(int argc,char **argv) {
   else {memmove(window,window+1,sizeof window-1); window[sizeof window-1]=c;}
   if(hn<sizeof head) {
    head[hn++]=c;
+   if(hn==12 && !memcmp(head,wav,4) && !memcmp(head+8,"WAVE",4)) {
+    unsigned long length = read_le32(head+4);
+    is_wave = 1;
+    if(length >= 12 && length != 0xffffffffUL) {
+     wave_scan.riff_end = 8ULL + length;
+     wave_scan.check_at = 12 + 8; /* RIFF/WAVE header plus the first subchunk header. */
+    }
+   }
    if(hn==PNG_HEADER_BYTES && !memcmp(head,png,sizeof png) && has_png_ihdr(head))
     png_scan.check_at = PNG_HEADER_BYTES + PNG_CHUNK_OVERHEAD;
   }
@@ -339,6 +401,8 @@ int main(int argc,char **argv) {
    scan_embedded_start(&embedded,window,wn,count-wn);
   if(count==png_scan.check_at && wn>=PNG_CHUNK_OVERHEAD)
    scan_png_chunk(&png_scan,window+wn-PNG_CHUNK_OVERHEAD);
+  if(count==wave_scan.check_at && wn>=WAVE_FMT_BYTES)
+   scan_wave_chunk(&wave_scan,window+wn);
   if(c>=32 && c<=126) {
    printable++;
    if(!strings.length) strings.offset=count-1;
@@ -368,7 +432,7 @@ int main(int argc,char **argv) {
  printf("\nSize: %llu bytes\nHeader:",count);
  for(i=0;i<hn && i<HEADER_PREVIEW;i++) printf(" %02X",head[i]);
  if(!hn) printf(" (empty)");
- if(match && match->bytes==wav && hn>=12 && !memcmp(head+8,"WAVE",4))
+ if(is_wave)
   puts("\nPossible type: RIFF/WAVE audio");
  else if(match && match->bytes==wav && hn>=12 && !memcmp(head+8,"WEBP",4))
   puts("\nPossible type: RIFF/WEBP image");
@@ -378,6 +442,7 @@ int main(int argc,char **argv) {
  else printf("\nPossible type: %s\n",match?match->name:"unknown");
  if(match && (match->bytes==gif87 || match->bytes==gif89)) print_gif_screen(head,hn,count);
  if(match && match->bytes==wav) print_riff_size(head,hn,count);
+ if(is_wave) print_wave_format(&wave_scan,count);
  if(match && match->bytes==png) {
   print_png_header(head,hn);
   print_png_trailer(png_scan.end,count);
@@ -387,7 +452,7 @@ int main(int argc,char **argv) {
  printf("Embedded signatures are byte-pattern clues only; matches may be coincidental and are capped at %d.\n",EMBEDDED_LIMIT);
  puts("\nWhy: file signatures compare bytes at offset 0; extensions can be misleading. A match does not validate the file.");
  puts("Entropy measures byte diversity, not encryption: compressed and random-looking data can also score high. Small files can be misleading.");
- if(match && match->bytes==wav && hn>=12 && !memcmp(head+8,"WAVE",4))
+ if(is_wave)
   puts("Next: Inspect audio metadata and waveform or spectrogram.");
  else if(match && match->bytes==wav && hn>=12 && !memcmp(head+8,"WEBP",4))
   puts("Next: Inspect image metadata and animation frames.");

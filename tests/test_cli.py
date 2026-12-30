@@ -10,6 +10,12 @@ def png_header(width, height):
     fields = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
     return b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", fields)
 
+def wave_file(chunks):
+    return b"RIFF" + struct.pack("<I", 4 + len(chunks)) + b"WAVE" + chunks
+
+def riff_chunk(kind, data):
+    return kind + struct.pack("<I", len(data)) + data + bytes(len(data) % 2)
+
 with tempfile.TemporaryDirectory() as d:
     p = pathlib.Path(d) / "sample.bin"
     for data, expected in [(b"\x89PNG\r\n\x1a\nhello world", "PNG image"), (b"PK\x05\x06", "ZIP archive"), (b"", "unknown"), (b"hello world", "unknown")]:
@@ -350,6 +356,44 @@ with tempfile.TemporaryDirectory() as d:
         writer.setframerate(8000)
         writer.writeframes(b"\x80" * 256)
     wav = audio.getvalue()
+    p.write_bytes(wav)
+    assert "WAVE format (declared): PCM, 1 channel, 8000 Hz, 8 bits/sample" in run(p).stdout.splitlines()
+    stereo = struct.pack("<HHIIHH", 1, 2, 44100, 176400, 4, 16)
+    fmt = riff_chunk(b"fmt ", stereo)
+    # Skip a false fmt inside an odd-sized chunk, including its pad byte.
+    # Put the real chunk header or its fields across the 8192-byte read boundary.
+    for length in (25, 8167, 8155):
+        junk = riff_chunk(b"JUNK", wav[12:36].ljust(length, b"\0"))
+        data = wave_file(junk + fmt + riff_chunk(b"data", bytes(8)))
+        p.write_bytes(data)
+        result = run(p)
+        assert result.returncode == 0, result.stderr
+        assert "WAVE format (declared): PCM, 2 channels, 44100 Hz, 16 bits/sample" in result.stdout.splitlines(), result.stdout
+        assert p.read_bytes() == data
+    for data in (
+        wave_file(riff_chunk(b"data", fmt)),  # fmt inside a payload
+        wave_file(b"") + fmt,                 # fmt outside RIFF
+        b"RIFF" + b"\xff" * 4 + b"WAVE" + fmt,  # placeholder RIFF size
+        wave_file(fmt[:-1]),                  # crosses the declared end
+        wave_file(fmt)[:-1],                  # truncated file
+        wave_file(riff_chunk(b"fmt ", stereo + b"\0\0"))[:-1],
+        wave_file(riff_chunk(b"fmt ", stereo[:-1])),
+        wave_file(b"JUNK" + b"\xff" * 4 + fmt),
+    ):
+        p.write_bytes(data)
+        out = run(p).stdout
+        assert "WAVE format: unavailable" in out and "bits/sample" not in out, out
+    for offset, width in [(2, 2), (4, 4), (14, 2)]:
+        fields = bytearray(stereo)
+        fields[offset:offset+width] = bytes(width)
+        p.write_bytes(wave_file(riff_chunk(b"fmt ", fields)))
+        assert "WAVE format: unavailable (zero channel count, sample rate or bit depth)" in run(p).stdout
+    p.write_bytes(wave_file(riff_chunk(b"fmt ", b"\x03\0" + stereo[2:] + b"\0\0")))
+    out = run(p).stdout
+    assert "tag 0x0003" in out and "bits/sample" not in out, out
+    for data in (b"X" + wav, wav[:8] + b"WEBP" + wav[12:], wav[:8] + b"AVI " + wav[12:]):
+        p.write_bytes(data)
+        assert "WAVE format" not in run(p).stdout
     end = f"offset {len(wav)} (0x{len(wav):X})"
     for data, expected in [
         (wav, f"match ({len(wav)} bytes including header)"),
@@ -408,6 +452,6 @@ with tempfile.TemporaryDirectory() as d:
     assert run().returncode == 2
     assert run("--help").returncode == 0
     version = run("--version")
-    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.37"
+    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.38"
     assert run(pathlib.Path(d) / "missing").returncode == 1
 print("CLI checks passed")
