@@ -59,6 +59,40 @@ static unsigned int read_le16(const unsigned char *data) {
  return (unsigned int)data[0] | ((unsigned int)data[1]<<8);
 }
 
+static void print_sqlite_pages(const unsigned char *head, size_t available, unsigned long long size) {
+ unsigned long page_size;
+ unsigned long long pages, remainder, offset, missing;
+ /* Only the first 18 bytes are needed, but a database header occupies 100 bytes. */
+ if(size < 100 || available < 18) {
+  puts("SQLite page size: unavailable (incomplete header)");
+  return;
+ }
+ /* The big-endian field at offset 16 encodes a 65536-byte page as 1. */
+ page_size = ((unsigned long)head[16] << 8) | head[17];
+ if(page_size == 1) page_size = 65536UL;
+ else if(page_size < 512 || page_size > 32768 || (page_size & (page_size - 1))) {
+  puts("SQLite page size: unavailable (invalid page size)");
+  return;
+ }
+ printf("SQLite page size (declared): %lu bytes\n", page_size);
+ pages = size / page_size;
+ remainder = size % page_size;
+ if(!remainder) {
+  printf("SQLite page alignment: exact (%llu page%s)\n", pages, pages == 1 ? "" : "s");
+  return;
+ }
+ missing = page_size - remainder;
+ if(!pages) {
+  printf("SQLite page alignment: %llu byte%s short of the first page\n", missing, missing == 1 ? "" : "s");
+  return;
+ }
+ offset = size - remainder;
+ printf("SQLite page alignment: %llu byte%s from offset %llu (0x%llX) to EOF\n",
+        remainder, remainder == 1 ? "" : "s", offset, offset);
+ printf("  %llu byte%s short of the next page boundary. Check for truncation or appended data.\n",
+        missing, missing == 1 ? "" : "s");
+}
+
 static void print_gif_screen(const unsigned char *head, size_t available, unsigned long long size) {
  /* The six-byte signature is followed by the seven-byte logical screen descriptor. */
  enum { GIF_SCREEN_END = 13 };
@@ -357,7 +391,7 @@ static int output_ok(void) {
  if(fflush(stdout)==EOF || ferror(stdout)) {fputs("Error writing output.\n",stderr); return 0;}
  return 1;
 }
-static void usage(const char *exe) { printf("MISC-Compass 0.2.38\nUsage: %s [--] <file>\n       %s --help\n       %s --version\n",exe,exe,exe); }
+static void usage(const char *exe) { printf("MISC-Compass 0.2.39\nUsage: %s [--] <file>\n       %s --help\n       %s --version\n",exe,exe,exe); }
 int main(int argc,char **argv) {
  FILE *f; unsigned char buf[8192], head[PNG_HEADER_BYTES]; size_t n,i,hn=0;
  unsigned long long count=0, freq[256]={0}, printable=0;
@@ -369,12 +403,12 @@ int main(int argc,char **argv) {
  int is_wave=0;
  unsigned char window[16]={0}; size_t wn=0;
  EmbeddedScan embedded={0};
- if(argc==2 && !strcmp(argv[1],"--version")) { puts("MISC-Compass 0.2.38"); return output_ok()?0:1; }
+ if(argc==2 && !strcmp(argv[1],"--version")) { puts("MISC-Compass 0.2.39"); return output_ok()?0:1; }
  if(argc==2 && (!strcmp(argv[1],"--help") || !strcmp(argv[1],"-h"))) {usage(argv[0]); return output_ok()?0:1;}
  if((argc==2 && !strcmp(argv[1],"--")) || (argc!=2 && !(argc==3 && !strcmp(argv[1],"--")))) {usage(argv[0]); return 2;}
  f=fopen(argv[argc-1],"rb"); if(!f) {perror("Cannot open file"); return 1;}
  index_signatures(&embedded);
- puts("MISC-Compass 0.2.38 | offline, read-only analysis");
+ puts("MISC-Compass 0.2.39 | offline, read-only analysis");
  printf("Printable ASCII strings (first %d, minimum %d characters; truncated at %d):\n",
         STRING_LIMIT, STRING_MIN, STRING_PREVIEW);
  while((n=fread(buf,1,sizeof buf,f))>0) for(i=0;i<n;i++) {
@@ -440,6 +474,7 @@ int main(int argc,char **argv) {
   puts("\nPossible type: RIFF/AVI video");
  else if(encoding) printf("\nPossible type: text (BOM suggests %s)\n",encoding);
  else printf("\nPossible type: %s\n",match?match->name:"unknown");
+ if(match && match->bytes==sqlite) print_sqlite_pages(head,hn,count);
  if(match && (match->bytes==gif87 || match->bytes==gif89)) print_gif_screen(head,hn,count);
  if(match && match->bytes==wav) print_riff_size(head,hn,count);
  if(is_wave) print_wave_format(&wave_scan,count);

@@ -307,18 +307,53 @@ with tempfile.TemporaryDirectory() as d:
         p.write_bytes(data)
         assert "Ogg container" not in run(p).stdout
     sqlite = b"SQLite format 3\0"
-    p.write_bytes(sqlite)
-    assert "Possible type: SQLite database" in run(p).stdout
-    p.write_bytes(b"X" * 8190 + sqlite)
-    assert "Embedded signature at offset 8190 (0x1FFE): SQLite database" in run(p).stdout
+    for length in (16, 17, 18, 99):
+        p.write_bytes((sqlite + b"\x10\0")[:length].ljust(length, b"\0"))
+        out = run(p).stdout
+        assert "Possible type: SQLite database" in out, out
+        assert "SQLite page size: unavailable (incomplete header)" in out and "SQLite page alignment" not in out, out
+    for field in (0, 256, 513, 1536, 65535):
+        p.write_bytes((sqlite + struct.pack(">H", field)).ljust(512, b"\0"))
+        out = run(p).stdout
+        assert "SQLite page size: unavailable (invalid page size)" in out and "SQLite page alignment" not in out, out
+    for field, page_size in [(512, 512), (32768, 32768), (1, 65536)]:
+        page = (sqlite + struct.pack(">H", field)).ljust(page_size, b"\0")
+        p.write_bytes(page)
+        out = run(p).stdout
+        assert f"SQLite page size (declared): {page_size} bytes" in out.splitlines(), out
+        assert "SQLite page alignment: exact (1 page)" in out.splitlines(), out
+        p.write_bytes(page[:-1])
+        assert "SQLite page alignment: 1 byte short of the first page" in run(p).stdout
+    p.write_bytes((sqlite + b"\x02\0").ljust(100, b"\0"))
+    assert "SQLite page alignment: 412 bytes short of the first page" in run(p).stdout
+    for embedded in (sqlite, (sqlite + b"\x02\0").ljust(512, b"\0")):
+        p.write_bytes(b"X" * 8190 + embedded)
+        out = run(p).stdout
+        assert "Embedded signature at offset 8190 (0x1FFE): SQLite database" in out, out
+        assert "SQLite page size" not in out and "SQLite page alignment" not in out, out
     p.write_bytes(sqlite[:-1])
     assert "SQLite database" not in run(p).stdout
     # Exercise complete files produced by independent standard-library encoders.
     db = pathlib.Path(d) / "evidence.sqlite"
     with sqlite3.connect(db) as conn:
+        conn.execute("PRAGMA page_size = 4096")
         conn.execute("CREATE TABLE clue (value TEXT)")
         conn.execute("INSERT INTO clue VALUES (?)", ("example",))
     conn.close()
+    database = db.read_bytes()
+    pages = len(database) // 4096
+    assert f"SQLite page alignment: exact ({pages} pages)" in run(db).stdout.splitlines()
+    for data, offset, remainder, missing in [
+        (database + b"TAIL", len(database), "4 bytes", "4092 bytes"),
+        (database + b"X", len(database), "1 byte", "4095 bytes"),
+        (database[:-1], len(database) - 4096, "4095 bytes", "1 byte"),
+    ]:
+        p.write_bytes(data)
+        result = run(p)
+        assert result.returncode == 0, result.stderr
+        assert f"SQLite page alignment: {remainder} from offset {offset} (0x{offset:X}) to EOF" in result.stdout.splitlines(), result.stdout
+        assert f"{missing} short of the next page boundary" in result.stdout, result.stdout
+        assert p.read_bytes() == data
     for path, expected in [(db, "SQLite database"), (pathlib.Path(d) / "sample.gz", "gzip stream"), (pathlib.Path(d) / "sample.bz2", "bzip2 stream")]:
         if path.suffix == ".gz":
             path.write_bytes(gzip.compress(b"CTF example payload"))
@@ -452,6 +487,6 @@ with tempfile.TemporaryDirectory() as d:
     assert run().returncode == 2
     assert run("--help").returncode == 0
     version = run("--version")
-    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.38"
+    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.39"
     assert run(pathlib.Path(d) / "missing").returncode == 1
 print("CLI checks passed")
