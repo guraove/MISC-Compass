@@ -259,6 +259,34 @@ static void print_png_trailer(unsigned long long end, unsigned long long size) {
              size-end, size-end == 1 ? "" : "s", end, end);
 }
 
+/* PNG IHDR bit depth counts bits per channel or, for type 3, per palette index. */
+static void print_png_color(unsigned int type, unsigned int depth, int crc_ok) {
+ const char *name;
+ int packed = depth == 1 || depth == 2 || depth == 4;
+ int valid = depth == 8 || depth == 16;
+ switch(type) {
+  case 0: name = "grayscale"; valid = valid || packed; break;
+  case 2: name = "RGB"; break;
+  case 3: name = "indexed"; valid = packed || depth == 8; break;
+  case 4: name = "grayscale with alpha"; break;
+  case 6: name = "RGB with alpha"; break;
+  default:
+   printf("PNG color: unavailable (unknown color type %u)\n", type);
+   return;
+ }
+ if(!valid) {
+  printf("PNG color: unavailable (invalid bit depth %u for color type %u)\n", depth, type);
+  return;
+ }
+ printf("PNG color (declared in IHDR): %s (type %u), %u bit%s per %s\n",
+        name, type, depth, depth == 1 ? "" : "s", type == 3 ? "palette index" : "channel");
+ if(!crc_ok) return;
+ if(type == 3)
+  puts("  Inspect the PLTE palette and any tRNS transparency entries.");
+ else if(type == 4 || type == 6)
+  puts("  Inspect the alpha channel separately to see how opacity varies.");
+}
+
 static void print_png_header(const unsigned char *head, size_t available) {
  unsigned long width, height, stored, computed;
  if(available < PNG_HEADER_BYTES) {
@@ -281,11 +309,12 @@ static void print_png_header(const unsigned char *head, size_t available) {
  /* Cover the chunk type and data, excluding the length and stored CRC. */
  computed = png_crc32(head+12, 4+PNG_IHDR_LENGTH);
  stored = read_be32(head+PNG_HEADER_BYTES-4);
+ print_png_color(head[25], head[24], stored == computed);
  if(stored == computed)
   printf("PNG IHDR CRC: match (0x%08lX)\n", stored);
  else {
   printf("PNG IHDR CRC: mismatch (stored 0x%08lX, computed 0x%08lX)\n", stored, computed);
-  puts("Warning: The declared PNG dimensions may be unreliable.");
+  puts("Warning: The declared PNG dimensions and color information may be unreliable.");
  }
 }
 
@@ -391,7 +420,7 @@ static int output_ok(void) {
  if(fflush(stdout)==EOF || ferror(stdout)) {fputs("Error writing output.\n",stderr); return 0;}
  return 1;
 }
-static void usage(const char *exe) { printf("MISC-Compass 0.2.39\nUsage: %s [--] <file>\n       %s --help\n       %s --version\n",exe,exe,exe); }
+static void usage(const char *exe) { printf("MISC-Compass 0.2.40\nUsage: %s [--] <file>\n       %s --help\n       %s --version\n",exe,exe,exe); }
 int main(int argc,char **argv) {
  FILE *f; unsigned char buf[8192], head[PNG_HEADER_BYTES]; size_t n,i,hn=0;
  unsigned long long count=0, freq[256]={0}, printable=0;
@@ -403,12 +432,12 @@ int main(int argc,char **argv) {
  int is_wave=0;
  unsigned char window[16]={0}; size_t wn=0;
  EmbeddedScan embedded={0};
- if(argc==2 && !strcmp(argv[1],"--version")) { puts("MISC-Compass 0.2.39"); return output_ok()?0:1; }
+ if(argc==2 && !strcmp(argv[1],"--version")) { puts("MISC-Compass 0.2.40"); return output_ok()?0:1; }
  if(argc==2 && (!strcmp(argv[1],"--help") || !strcmp(argv[1],"-h"))) {usage(argv[0]); return output_ok()?0:1;}
  if((argc==2 && !strcmp(argv[1],"--")) || (argc!=2 && !(argc==3 && !strcmp(argv[1],"--")))) {usage(argv[0]); return 2;}
  f=fopen(argv[argc-1],"rb"); if(!f) {perror("Cannot open file"); return 1;}
  index_signatures(&embedded);
- puts("MISC-Compass 0.2.39 | offline, read-only analysis");
+ puts("MISC-Compass 0.2.40 | offline, read-only analysis");
  printf("Printable ASCII strings (first %d, minimum %d characters; truncated at %d):\n",
         STRING_LIMIT, STRING_MIN, STRING_PREVIEW);
  while((n=fread(buf,1,sizeof buf,f))>0) for(i=0;i<n;i++) {

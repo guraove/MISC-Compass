@@ -6,8 +6,8 @@ def run(*args):
 def png_chunk(kind, data):
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
-def png_header(width, height):
-    fields = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
+def png_header(width, height, depth=8, color_type=0):
+    fields = struct.pack(">IIBBBBB", width, height, depth, color_type, 0, 0, 0)
     return b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", fields)
 
 def wave_file(chunks):
@@ -79,6 +79,41 @@ with tempfile.TemporaryDirectory() as d:
     out = run(p).stdout
     assert "Embedded signature at offset 1 (0x1): GIF image" in out, out
     assert "GIF logical screen" not in out and "GIF global color table" not in out, out
+    # PNG permits 15 combinations of color type and bit depth.
+    for color_type, name, depths in [
+        (0, "grayscale", (1, 2, 4, 8, 16)),
+        (2, "RGB", (8, 16)),
+        (3, "indexed", (1, 2, 4, 8)),
+        (4, "grayscale with alpha", (8, 16)),
+        (6, "RGB with alpha", (8, 16)),
+    ]:
+        unit = "palette index" if color_type == 3 else "channel"
+        for depth in depths:
+            data = png_header(1, 1, depth, color_type)
+            p.write_bytes(data)
+            result = run(p)
+            assert result.returncode == 0, result.stderr
+            bits = "bit" if depth == 1 else "bits"
+            expected = f"PNG color (declared in IHDR): {name} (type {color_type}), {depth} {bits} per {unit}"
+            assert expected in result.stdout.splitlines(), result.stdout
+            assert ("Inspect the alpha channel" in result.stdout) == (color_type in (4, 6)), result.stdout
+            assert ("Inspect the PLTE palette" in result.stdout) == (color_type == 3), result.stdout
+            assert p.read_bytes() == data
+    for color_type, depth in [(0, 0), (0, 3), (2, 4), (3, 16), (4, 1), (6, 2), (6, 255)]:
+        p.write_bytes(png_header(1, 1, depth, color_type))
+        out = run(p).stdout
+        assert f"invalid bit depth {depth} for color type {color_type}" in out, out
+        assert "PNG IHDR CRC: match" in out and "PNG color (declared" not in out, out
+    for color_type in (1, 5, 7, 255):
+        p.write_bytes(png_header(1, 1, 8, color_type))
+        assert f"unknown color type {color_type}" in run(p).stdout
+    # A legal field value can still be unreliable if the header was modified.
+    modified = bytearray(png_header(1, 1))
+    modified[25] = 6
+    p.write_bytes(modified)
+    out = run(p).stdout
+    assert "PNG IHDR CRC: mismatch" in out and "color information may be unreliable" in out, out
+    assert "Inspect the alpha channel" not in out, out
     # Two grayscale rows, each with one filter byte and 300 pixels.
     header = png_header(300, 2)
     body = header + png_chunk(b"IDAT", zlib.compress(b"\0" * (301 * 2)))
@@ -148,10 +183,13 @@ with tempfile.TemporaryDirectory() as d:
             assert f"PNG dimensions: unavailable ({reason})" in result.stdout, result.stdout
             assert f"PNG IHDR CRC: {crc_status}" in result.stdout, result.stdout
             assert "PNG dimensions (declared in IHDR)" not in result.stdout, result.stdout
+            if crc_status == "not checked":
+                assert "PNG color" not in result.stdout, result.stdout
     p.write_bytes(b"\0" + image)
     out = run(p).stdout
     assert "Embedded signature at offset 1 (0x1): PNG image" in out, out
     assert "PNG dimensions" not in out, out
+    assert "PNG color" not in out, out
     assert "PNG IHDR CRC:" not in out, out
     assert "PNG data after IEND:" not in out, out
     p.write_bytes(b"A" * 8190 + b"\x89PNG\r\n\x1a\n")
@@ -487,6 +525,6 @@ with tempfile.TemporaryDirectory() as d:
     assert run().returncode == 2
     assert run("--help").returncode == 0
     version = run("--version")
-    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.39"
+    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.40"
     assert run(pathlib.Path(d) / "missing").returncode == 1
 print("CLI checks passed")
