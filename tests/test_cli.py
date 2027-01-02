@@ -504,6 +504,50 @@ with tempfile.TemporaryDirectory() as d:
         assert ("Possible type: gzip stream" in run(p).stdout) == expected
         p.write_bytes(b"X" * 8190 + data)
         assert ("Embedded signature at offset 8190 (0x1FFE): gzip stream" in run(p).stdout) == expected
+    # A three-byte filename is shorter than the generic ASCII string threshold.
+    named = io.BytesIO()
+    with gzip.GzipFile(filename="a.c", mode="wb", fileobj=named, mtime=0) as writer:
+        writer.write(b"hello\n")
+    member = named.getvalue()
+    p.write_bytes(member)
+    result = run(p)
+    assert result.returncode == 0, result.stderr
+    assert 'gzip original name at offset 10 (0xA): "a.c"' in result.stdout.splitlines(), result.stdout
+    assert p.read_bytes() == member
+    # FEXTRA precedes FNAME. Its contents may include zeros or apparent filenames.
+    extra_header = member[:3] + b"\x0c" + member[4:10]
+    for length in (0, 10, 8178, 8180, 65535):
+        extra = b""
+        if length:
+            extra = b"AB" + struct.pack("<H", length - 4) + b"decoy\0".ljust(length - 4, b"\0")
+        data = extra_header + struct.pack("<H", length) + extra + member[10:]
+        p.write_bytes(data)
+        offset = 12 + length
+        expected = f'gzip original name at offset {offset} (0x{offset:X}): "a.c"'
+        assert expected in run(p).stdout.splitlines()
+        assert p.read_bytes() == data
+    for data in (extra_header, extra_header + b"\x01", extra_header + b"\x04\0xx\0"):
+        p.write_bytes(data)
+        assert "gzip original name: unavailable (truncated extra field)" in run(p).stdout
+    p.write_bytes(member[:10] + b"unfinished")
+    assert "gzip original name: unavailable (missing NUL terminator)" in run(p).stdout
+    p.write_bytes(member[:10] + b'a"\\\n\x1b\x7f\xe9\0')
+    assert r'gzip original name at offset 10 (0xA): "a\x22\x5C\x0A\x1B\x7F\xE9"' in run(p).stdout.splitlines()
+    for length in (0, 80, 81, 8193):
+        p.write_bytes(member[:10] + b"N" * length + b"\0")
+        expected = 'gzip original name at offset 10 (0xA): "' + 'N' * min(length, 80) + '"'
+        if length > 80:
+            expected += f" ... [{length} bytes total, {length-80} omitted]"
+        assert expected in run(p).stdout.splitlines()
+    # A comment or a later member must not supply the first member's name.
+    comment_only = member[:3] + b"\x10" + member[4:10] + b"comment.txt\0" + member[14:]
+    for data in (comment_only, gzip.compress(b"first") + member):
+        p.write_bytes(data)
+        out = run(p).stdout
+        assert "gzip original name: not declared" in out and "gzip original name at offset" not in out, out
+    for data in (b"X" + member, member[:3] + b"\x28" + member[4:], member[:9]):
+        p.write_bytes(data)
+        assert "gzip original name" not in run(p).stdout
     (pathlib.Path(d) / "--").write_bytes(b"abc")
     missing = subprocess.run([exe, "--"], cwd=d, capture_output=True, text=True)
     assert missing.returncode == 2 and "Usage:" in missing.stdout
@@ -525,6 +569,6 @@ with tempfile.TemporaryDirectory() as d:
     assert run().returncode == 2
     assert run("--help").returncode == 0
     version = run("--version")
-    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.40"
+    assert version.returncode == 0 and version.stdout.strip() == "MISC-Compass 0.2.41"
     assert run(pathlib.Path(d) / "missing").returncode == 1
 print("CLI checks passed")

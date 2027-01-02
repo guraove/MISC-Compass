@@ -397,6 +397,40 @@ static const char *embedded_name(const Signature *sig) {
  return sig->name;
 }
 enum { STRING_MIN = 4, STRING_LIMIT = 10, STRING_PREVIEW = 80 };
+enum { GZIP_FEXTRA = 0x04, GZIP_FNAME = 0x08 };
+typedef struct {
+ unsigned long long offset, length;
+ unsigned char preview[STRING_PREVIEW];
+ int terminated;
+} GzipName;
+
+static void print_gzip_name(const GzipName *name, unsigned long long size) {
+ size_t i;
+ if(!name->offset) {
+  puts("gzip original name: not declared");
+  return;
+ }
+ if(size < name->offset) {
+  puts("gzip original name: unavailable (truncated extra field)");
+  return;
+ }
+ if(!name->terminated) {
+  puts("gzip original name: unavailable (missing NUL terminator)");
+  return;
+ }
+ printf("gzip original name at offset %llu (0x%llX): \"", name->offset, name->offset);
+ /* Escape control bytes and delimiters so the untrusted name stays on one line. */
+ for(i=0; i<name->length && i<sizeof name->preview; i++) {
+  unsigned char c = name->preview[i];
+  if(c>=32 && c<=126 && c!='"' && c!='\\') putchar(c);
+  else printf("\\x%02X", (unsigned int)c);
+ }
+ putchar('"');
+ if(name->length > STRING_PREVIEW)
+  printf(" ... [%llu bytes total, %llu omitted]", name->length, name->length - STRING_PREVIEW);
+ putchar('\n');
+}
+
 typedef struct {
  unsigned long long offset, length, matches;
  char preview[STRING_PREVIEW + 1];
@@ -420,24 +454,25 @@ static int output_ok(void) {
  if(fflush(stdout)==EOF || ferror(stdout)) {fputs("Error writing output.\n",stderr); return 0;}
  return 1;
 }
-static void usage(const char *exe) { printf("MISC-Compass 0.2.40\nUsage: %s [--] <file>\n       %s --help\n       %s --version\n",exe,exe,exe); }
+static void usage(const char *exe) { printf("MISC-Compass 0.2.41\nUsage: %s [--] <file>\n       %s --help\n       %s --version\n",exe,exe,exe); }
 int main(int argc,char **argv) {
  FILE *f; unsigned char buf[8192], head[PNG_HEADER_BYTES]; size_t n,i,hn=0;
  unsigned long long count=0, freq[256]={0}, printable=0;
  double entropy=0; const Signature *match=NULL;
  const char *encoding;
  StringScan strings={0};
+ GzipName gzip_name={0};
  PngScan png_scan={0};
  WaveScan wave_scan={0};
  int is_wave=0;
  unsigned char window[16]={0}; size_t wn=0;
  EmbeddedScan embedded={0};
- if(argc==2 && !strcmp(argv[1],"--version")) { puts("MISC-Compass 0.2.40"); return output_ok()?0:1; }
+ if(argc==2 && !strcmp(argv[1],"--version")) { puts("MISC-Compass 0.2.41"); return output_ok()?0:1; }
  if(argc==2 && (!strcmp(argv[1],"--help") || !strcmp(argv[1],"-h"))) {usage(argv[0]); return output_ok()?0:1;}
  if((argc==2 && !strcmp(argv[1],"--")) || (argc!=2 && !(argc==3 && !strcmp(argv[1],"--")))) {usage(argv[0]); return 2;}
  f=fopen(argv[argc-1],"rb"); if(!f) {perror("Cannot open file"); return 1;}
  index_signatures(&embedded);
- puts("MISC-Compass 0.2.40 | offline, read-only analysis");
+ puts("MISC-Compass 0.2.41 | offline, read-only analysis");
  printf("Printable ASCII strings (first %d, minimum %d characters; truncated at %d):\n",
         STRING_LIMIT, STRING_MIN, STRING_PREVIEW);
  while((n=fread(buf,1,sizeof buf,f))>0) for(i=0;i<n;i++) {
@@ -447,6 +482,11 @@ int main(int argc,char **argv) {
   else {memmove(window,window+1,sizeof window-1); window[sizeof window-1]=c;}
   if(hn<sizeof head) {
    head[hn++]=c;
+   /* FNAME follows the fixed header and, if present, XLEN and its extra bytes. */
+   if(hn==10 && !memcmp(head,gz,sizeof gz) && (head[3]&GZIP_FNAME))
+    gzip_name.offset = (head[3]&GZIP_FEXTRA) ? 12 : 10;
+   if(hn==12 && gzip_name.offset && (head[3]&GZIP_FEXTRA))
+    gzip_name.offset += read_le16(head+10);
    if(hn==12 && !memcmp(head,wav,4) && !memcmp(head+8,"WAVE",4)) {
     unsigned long length = read_le32(head+4);
     is_wave = 1;
@@ -457,6 +497,13 @@ int main(int argc,char **argv) {
    }
    if(hn==PNG_HEADER_BYTES && !memcmp(head,png,sizeof png) && has_png_ihdr(head))
     png_scan.check_at = PNG_HEADER_BYTES + PNG_CHUNK_OVERHEAD;
+  }
+  if(gzip_name.offset && count>=gzip_name.offset && !gzip_name.terminated) {
+   if(c==0) gzip_name.terminated = 1;
+   else {
+    if(gzip_name.length < STRING_PREVIEW) gzip_name.preview[gzip_name.length] = c;
+    gzip_name.length++;
+   }
   }
   freq[c]++; count++;
   /* A full window covers the longest rule. Check starts in order, skipping offset 0. */
@@ -503,6 +550,7 @@ int main(int argc,char **argv) {
   puts("\nPossible type: RIFF/AVI video");
  else if(encoding) printf("\nPossible type: text (BOM suggests %s)\n",encoding);
  else printf("\nPossible type: %s\n",match?match->name:"unknown");
+ if(match && match->bytes==gz) print_gzip_name(&gzip_name,count);
  if(match && match->bytes==sqlite) print_sqlite_pages(head,hn,count);
  if(match && (match->bytes==gif87 || match->bytes==gif89)) print_gif_screen(head,hn,count);
  if(match && match->bytes==wav) print_riff_size(head,hn,count);
